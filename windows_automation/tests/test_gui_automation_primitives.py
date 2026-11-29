@@ -181,6 +181,35 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
             self.assertEqual(res.verification.details["downloaded_count"], 2)
             self.assertEqual(mock_open.call_count, 2)
 
+    def test_gmail_compose_prefill_guards_double_paste(self):
+        # Step 4: open_website('gmail') with text pre-fills URL and flags gmail_compose_prefilled
+        req_open = ActionRequest(
+            action_id="act-gm-1",
+            task_id="task-gm",
+            action_name="open_website",
+            target="gmail",
+            parameters={"text": "Dear Manager,\nPlease approve leave."},
+        )
+        with patch.object(self.executor, "_open_url") as mock_open:
+            res_open = self.executor.execute(req_open)
+            self.assertEqual(res_open.status, "completed")
+            self.assertTrue(res_open.verification.details.get("gmail_compose_prefilled"))
+            called_url = mock_open.call_args[0][0]
+            self.assertIn("mail.google.com/mail/?view=cm", called_url)
+
+        # Step 5: clipboard_paste('Gmail') with gmail_compose_prefilled=True skips Ctrl+V so To: box stays clean
+        req_paste = ActionRequest(
+            action_id="act-gm-2",
+            task_id="task-gm",
+            action_name="clipboard_paste",
+            target="Gmail",
+            parameters={"text": "Dear Manager,\nPlease approve leave.", "gmail_compose_prefilled": True},
+        )
+        with patch("windows_automation.gui_primitives.clipboard_paste") as mock_paste:
+            res_paste = self.executor.execute(req_paste)
+            self.assertEqual(res_paste.status, "completed")
+            mock_paste.assert_not_called()
+
 
     def test_type_text_with_delay_before_type_and_focus(self):
         req = ActionRequest(

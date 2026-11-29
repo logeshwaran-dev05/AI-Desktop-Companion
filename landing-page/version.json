@@ -1,9 +1,9 @@
 {
-  "version": "1.0.9",
+  "version": "1.0.10",
   "name": "JM Vertex AI Desktop Companion",
-  "releaseDate": "2026-11-27",
+  "releaseDate": "2026-11-29",
   "downloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Removed Chrome DevTools Ctrl+Shift+C capture bug, fixed ChatGPT Enter submit timing, opens Gmail Compose pre-filled with captured draft, handles 'adn' typos, and supports 1-2 char Unicode paste (e.g. 'hi')."
+  "releaseNotes": "Full human-activity polish: auto-focuses source app on copy, auto-launches closed paste destinations (e.g. Notepad), guards Gmail Compose To: field from double-paste, and supports copy_text/paste_text actions."
 }
