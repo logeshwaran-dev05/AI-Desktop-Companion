@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, shell } = 
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const { spawn } = require('child_process');
+const { spawn, execSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { launchApp, APP_REGISTRY, waitForProcess } = require('./appLauncher.cjs');
 const {
@@ -24,26 +24,88 @@ let tray = null;
 let pythonBackendProcess = null;
 app.isQuitting = false;
 
-function ensurePythonBackendRunning() {
-  const req = http.get('http://127.0.0.1:8000/openapi.json', { timeout: 1200 }, (res) => {
-    res.resume();
-    console.log('[Backend] Python automation API already running on port 8000.');
-  });
-  req.on('error', () => {
+function stopPort8000Backend() {
+  if (pythonBackendProcess && !pythonBackendProcess.killed) {
+    try { pythonBackendProcess.kill(); } catch {}
+    pythonBackendProcess = null;
+  }
+  if (process.platform === 'win32') {
     try {
-      const repoRoot = path.join(__dirname, '..', '..');
-      console.log('[Backend] Starting Python automation API on port 8000 from:', repoRoot);
-      pythonBackendProcess = spawn('python', ['-m', 'uvicorn', 'api.main:app', '--host', '127.0.0.1', '--port', '8000'], {
-        cwd: repoRoot,
+      // Kill any stale uvicorn listener on port 8000 so updated Python code loads cleanly
+      const psCmd = [
+        '$conns = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue;',
+        'foreach ($c in $conns) {',
+        '  $p = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $c.OwningProcess) -ErrorAction SilentlyContinue;',
+        '  if ($p -and $p.CommandLine -match "uvicorn|api\\.main") { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue }',
+        '}',
+      ].join(' ');
+      execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCmd}"`, {
         windowsHide: true,
-        stdio: 'ignore',
-      });
-      pythonBackendProcess.on('error', (err) => {
-        console.warn('[Backend] Failed to spawn Python API:', err.message);
+        timeout: 4000,
       });
     } catch (e) {
-      console.warn('[Backend] Spawn error:', e.message);
+      console.warn('[Backend] Port 8000 cleanup warning:', e.message);
     }
+  }
+}
+
+function spawnPythonBackend() {
+  try {
+    const repoRoot = path.join(__dirname, '..', '..');
+    console.log('[Backend] Starting Python automation API on port 8000 from:', repoRoot);
+    pythonBackendProcess = spawn('python', ['-m', 'uvicorn', 'api.main:app', '--host', '127.0.0.1', '--port', '8000'], {
+      cwd: repoRoot,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    pythonBackendProcess.on('error', (err) => {
+      console.warn('[Backend] Failed to spawn Python API:', err.message);
+    });
+  } catch (e) {
+    console.warn('[Backend] Spawn error:', e.message);
+  }
+}
+
+function ensurePythonBackendRunning(forceRestart = false) {
+  if (forceRestart) {
+    stopPort8000Backend();
+    setTimeout(spawnPythonBackend, 400);
+    return;
+  }
+
+  const req = http.get('http://127.0.0.1:8000/version', { timeout: 1200 }, (res) => {
+    let raw = '';
+    res.on('data', (chunk) => { raw += chunk; });
+    res.on('end', () => {
+      try {
+        if (res.statusCode !== 200) {
+          console.log('[Backend] Pre-versioned Python API detected on port 8000 (HTTP ' + res.statusCode + '). Restarting...');
+          stopPort8000Backend();
+          setTimeout(spawnPythonBackend, 400);
+          return;
+        }
+        const info = JSON.parse(raw || '{}');
+        const expectedVersion = getCurrentVersion();
+        const expectedRoot = path.resolve(__dirname, '..', '..').toLowerCase();
+        const runningRoot = info.repo_root ? path.resolve(info.repo_root).toLowerCase() : '';
+        if (info.companion_version === expectedVersion && (!runningRoot || runningRoot === expectedRoot)) {
+          console.log('[Backend] Python automation API already running cleanly on port 8000 (v' + expectedVersion + ').');
+          return;
+        }
+        console.log('[Backend] Stale Python API detected on port 8000 (running v' + (info.companion_version || 'unknown') + ', expected v' + expectedVersion + '). Restarting...');
+        stopPort8000Backend();
+        setTimeout(spawnPythonBackend, 400);
+      } catch {
+        stopPort8000Backend();
+        setTimeout(spawnPythonBackend, 400);
+      }
+    });
+  });
+  req.on('timeout', () => {
+    req.destroy();
+  });
+  req.on('error', () => {
+    spawnPythonBackend();
   });
 }
 
@@ -401,6 +463,7 @@ ipcMain.handle('companion:apply-update', async (_event, updateInfo) => {
   try {
     const result = await downloadAndApplyUpdate(updateInfo);
     if (result.success) {
+      ensurePythonBackendRunning(true);
       // Broadcast update completion
       if (dashboardWindow && !dashboardWindow.isDestroyed()) {
         dashboardWindow.webContents.send('companion:update-completed', result);
@@ -432,9 +495,7 @@ ipcMain.handle('companion:get-current-version', () => {
 
 ipcMain.handle('companion:relaunch-app', () => {
   console.log('[Electron] Relaunching application to apply updates...');
-  if (pythonBackendProcess && !pythonBackendProcess.killed) {
-    try { pythonBackendProcess.kill(); } catch {}
-  }
+  stopPort8000Backend();
   app.relaunch();
   app.exit(0);
 });
@@ -1214,11 +1275,7 @@ app.on('before-quit', () => {
 });
 
 app.on('before-quit', () => {
-  if (pythonBackendProcess && !pythonBackendProcess.killed) {
-    try {
-      pythonBackendProcess.kill();
-    } catch {}
-  }
+  stopPort8000Backend();
 });
 
 app.on('window-all-closed', () => {

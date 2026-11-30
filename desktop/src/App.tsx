@@ -620,11 +620,18 @@ export default function App() {
 
     let taskResult: import('./companion').DesktopTaskResult | null = null
 
-    const isHumanActivityCmd =
+    const isMultiClause =
       !specificChoice &&
-      (/\b(type|write|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|\b(and|adn|nad)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit)\b|[;]|(?:\bthen\b|\bafter\s+that\b)|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+      (/\b(and|adn|nad)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|copy)\b|[;]|(?:\bthen\b|\bafter\s+that\b)/i.test(
         rawText.trim()
       ))
+
+    const isHumanActivityCmd =
+      !specificChoice &&
+      (isMultiClause ||
+        /\b(type|write|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+          rawText.trim()
+        ))
 
     if (isHumanActivityCmd) {
       try {
@@ -646,8 +653,8 @@ export default function App() {
         try {
           backendResp = await fetchBackend()
         } catch {
-          // Wait briefly in case uvicorn is still warming up after launch
-          await new Promise((r) => setTimeout(r, 1500))
+          // Wait briefly in case uvicorn is warming up or restarting after update
+          await new Promise((r) => setTimeout(r, 1800))
           backendResp = await fetchBackend()
         }
         if (backendResp.ok) {
@@ -680,10 +687,33 @@ export default function App() {
             if (data.requires_clarification && data.clarification_question) {
               voiceService.speakResponse(data.clarification_question)
             }
+          } else if (data && (isMultiClause || (data.steps && data.steps.length > 1) || data.status === 'failed')) {
+            // Do not silently fall back to single-app Electron launch on failed multi-command / automation tasks
+            const failMsg = data.error || data.message || 'Multi-step command execution failed.'
+            taskResult = {
+              success: false,
+              verified: false,
+              displayName: data.selected_application || displayName,
+              mode: 'real',
+              taskState: 'failed',
+              executionMode: 'real',
+              error: failMsg,
+            }
           }
         }
       } catch (backendErr) {
-        console.warn('[App] Python multi-step backend unreachable, falling back to Electron launcher:', backendErr)
+        console.warn('[App] Python multi-step backend unreachable:', backendErr)
+        if (isMultiClause) {
+          taskResult = {
+            success: false,
+            verified: false,
+            displayName,
+            mode: 'real',
+            taskState: 'failed',
+            executionMode: 'real',
+            error: 'Python automation backend on port 8000 is unreachable for multi-command processing.',
+          }
+        }
       }
     }
 

@@ -1,9 +1,10 @@
 {
-  "version": "1.0.11",
+  "version": "1.0.12",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-11-30",
-  "downloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
+  "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
+  "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Removed hardcoded YouTube coordinates/web lists/key limits in windows_automation, added dynamic multi-command splitting + simultaneous wave/batch parallel execution across independent tasks."
+  "releaseNotes": "Fixed stale port-8000 Python backend reuse on updates, switched updater payload download to atomic raw GitHub URL with fallback, and prevented silent Electron single-app hijacking on multi-command errors."
 }

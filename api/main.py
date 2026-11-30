@@ -98,6 +98,24 @@ def health_check():
     return {"status": "ok"}
 
 
+@app.get("/version")
+def version_check():
+    """Return running companion version and repository root for stale-process detection."""
+    companion_version = app.version
+    try:
+        version_file = REPO_ROOT / "desktop" / "version.json"
+        if version_file.exists():
+            import json
+            companion_version = json.loads(version_file.read_text(encoding="utf-8")).get("version") or companion_version
+    except Exception:
+        pass
+    return {
+        "status": "ok",
+        "companion_version": companion_version,
+        "repo_root": str(REPO_ROOT),
+    }
+
+
 # ---------------------------------------------------------------------------
 # AI Planning Endpoint (Preserved and Enhanced)
 # ---------------------------------------------------------------------------
