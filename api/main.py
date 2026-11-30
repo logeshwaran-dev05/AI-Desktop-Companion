@@ -139,6 +139,7 @@ def create_plan(request: PlanRequest):
                 "step_id": step.step_id,
                 "action": step.action,
                 "target": step.target,
+                "depends_on": list(getattr(step, "depends_on", []) or []),
                 "expected_outcome": step.expected_outcome,
                 "parameters": getattr(step, "parameters", {}),
             }

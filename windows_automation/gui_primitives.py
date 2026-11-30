@@ -49,6 +49,23 @@ if user32:
     user32.OpenClipboard.restype = wintypes.BOOL
     user32.CloseClipboard.restype = wintypes.BOOL
     user32.EmptyClipboard.restype = wintypes.BOOL
+    if hasattr(user32, "GetForegroundWindow"):
+        user32.GetForegroundWindow.restype = wintypes.HWND
+    if hasattr(user32, "SetForegroundWindow"):
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+    if hasattr(user32, "BringWindowToTop"):
+        user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        user32.BringWindowToTop.restype = wintypes.BOOL
+    if hasattr(user32, "GetWindowThreadProcessId"):
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    if hasattr(user32, "AttachThreadInput"):
+        user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        user32.AttachThreadInput.restype = wintypes.BOOL
+    if hasattr(user32, "ShowWindow"):
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
     if hasattr(user32, "SetCursorPos"):
         user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
         user32.SetCursorPos.restype = wintypes.BOOL
@@ -244,7 +261,13 @@ def set_clipboard_text(text: str) -> bool:
     if not user32 or not kernel32:
         return False
 
-    if not user32.OpenClipboard(0):
+    opened = False
+    for _ in range(5):
+        if user32.OpenClipboard(0):
+            opened = True
+            break
+        time.sleep(0.02)
+    if not opened:
         return False
 
     try:
@@ -335,12 +358,29 @@ def focus_window_by_title(title_substring: str) -> bool:
         # Restore window if minimized
         SW_RESTORE = 9
         user32.ShowWindow(found_hwnd, SW_RESTORE)
-        # Alt-key trick to bypass Windows foreground lock
-        VK_MENU = 0x12
-        user32.keybd_event(VK_MENU, 0, 0, 0)
-        user32.SetForegroundWindow(found_hwnd)
-        user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
-        time.sleep(0.1)
+        # Prefer AttachThreadInput over tapping Alt so Win11 WinUI apps (e.g. Notepad) do not enter menu-key focus
+        attached = False
+        fg_tid = 0
+        target_tid = 0
+        try:
+            fg_hwnd = user32.GetForegroundWindow()
+            if fg_hwnd and fg_hwnd != found_hwnd:
+                fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None)
+                target_tid = user32.GetWindowThreadProcessId(found_hwnd, None)
+                if fg_tid and target_tid and fg_tid != target_tid:
+                    attached = bool(user32.AttachThreadInput(fg_tid, target_tid, True))
+            user32.BringWindowToTop(found_hwnd)
+            user32.SetForegroundWindow(found_hwnd)
+        finally:
+            if attached:
+                user32.AttachThreadInput(fg_tid, target_tid, False)
+
+        if user32.GetForegroundWindow() != found_hwnd:
+            VK_MENU = 0x12
+            user32.keybd_event(VK_MENU, 0, 0, 0)
+            user32.SetForegroundWindow(found_hwnd)
+            user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.15)
         return True
 
     return False

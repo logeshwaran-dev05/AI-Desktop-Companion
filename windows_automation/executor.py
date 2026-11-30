@@ -297,7 +297,24 @@ class WindowsAutomationExecutor:
             if delay_before > 0:
                 time.sleep(min(delay_before, 10.0))
             if target_win and target_win not in {"active_window", ""}:
-                focus_window_by_title(target_win)
+                focused = focus_window_by_title(target_win)
+                if not focused:
+                    # Poll briefly in case newly launched WinUI app (e.g., Notepad) is still initializing
+                    for _ in range(12):
+                        time.sleep(0.25)
+                        focused = focus_window_by_title(target_win)
+                        if focused:
+                            break
+                if not focused:
+                    try:
+                        res = self.catalogue.resolve(target_win)
+                        if res.status == "resolved" and res.matched_record and res.matched_record.executable_path:
+                            os.startfile(res.matched_record.executable_path)
+                            time.sleep(2.0)
+                            focus_window_by_title(target_win)
+                    except Exception:
+                        pass
+                time.sleep(0.15)
             text_to_type = params.get("text", "")
             press_enter = params.get("press_enter", True)
             type_delay = params.get("type_delay")

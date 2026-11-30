@@ -700,6 +700,16 @@ export default function App() {
               error: failMsg,
             }
           }
+        } else if (isMultiClause) {
+          taskResult = {
+            success: false,
+            verified: false,
+            displayName,
+            mode: 'real',
+            taskState: 'failed',
+            executionMode: 'real',
+            error: `Automation backend returned HTTP ${backendResp.status} while processing multi-command request.`,
+          }
         }
       } catch (backendErr) {
         console.warn('[App] Python multi-step backend unreachable:', backendErr)
