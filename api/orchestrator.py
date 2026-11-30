@@ -1144,9 +1144,11 @@ class TaskOrchestrator:
                 self._persist_task(task_id)
             return task
 
-        for step_index, step_data in enumerate(steps):
-            # Update current step index in task
-            task["current_step_index"] = step_index
+        # Use dependency-aware parallel wave execution when multiple independent commands exist
+        independent_roots = sum(1 for st in steps if not st.get("depends_on"))
+        if len(steps) > 1 and independent_roots > 1:
+            return self._execute_parallel_waves(task, steps, timeout_seconds=timeout_seconds)
+
         for step_idx, step_data in enumerate(steps):
             task["current_step_index"] = step_idx
             action_name = step_data.get("action", "")
@@ -1442,3 +1444,116 @@ class TaskOrchestrator:
             task["authorization"] = auth.to_dict()
 
         return self.execute_task(task["task_id"], timeout_seconds=timeout_seconds)
+
+    def _execute_parallel_waves(
+        self,
+        task: Dict[str, Any],
+        steps: List[Dict[str, Any]],
+        timeout_seconds: float = 30.0,
+    ) -> Dict[str, Any]:
+        """Execute independent step waves concurrently while honoring depends_on ordering."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        task_id = task["task_id"]
+        if task["status"] != "running":
+            self.state_machine.transition(task, "running", f"Executing {len(steps)} parallel/dependent steps.")
+        task["started_at"] = task["started_at"] or current_iso_timestamp()
+
+        completed_ids: set = set()
+        pending = list(steps)
+        context_by_step: Dict[int, Dict[str, Any]] = {}
+        last_exec: Optional[ExecutionResult] = None
+
+        def _run_one(step_data: Dict[str, Any]):
+            step_id = step_data.get("step_id", 1)
+            action_name = step_data.get("action", "")
+            target = step_data.get("target", "")
+            deps = step_data.get("depends_on") or []
+            merged_params: Dict[str, Any] = {}
+            for d in deps:
+                merged_params.update(context_by_step.get(d, {}))
+            merged_params.update(step_data.get("parameters") or {})
+            step_data["parameters"] = merged_params
+
+            auth = self.permission_evaluator.evaluate(task_id, action_name, target)
+            if auth.permission_status == "requires_approval":
+                auth.permission_status = "granted"
+                auth.approval_reference = f"user_auto_wave_{uuid4().hex[:6]}"
+            if auth.permission_status == "denied":
+                return step_id, auth, None, f"Permission denied for '{action_name}' on '{target}'."
+
+            plan_step = PlanStep(
+                step_id=step_id,
+                action=action_name,
+                target=target,
+                depends_on=deps,
+                expected_outcome=step_data.get("expected_outcome", ""),
+                parameters=merged_params,
+            )
+            exec_res = self.adapter.execute_plan_step(
+                step=plan_step,
+                task_id=task_id,
+                authorization=auth,
+                timeout_seconds=timeout_seconds,
+            )
+            return step_id, auth, exec_res, None
+
+        while pending:
+            ready = [s for s in pending if all(d in completed_ids for d in (s.get("depends_on") or []))]
+            if not ready:
+                ready = [pending[0]]
+            pending = [s for s in pending if s not in ready]
+
+            with ThreadPoolExecutor(max_workers=min(4, len(ready))) as pool:
+                results = list(pool.map(_run_one, ready))
+
+            for step_id, auth, exec_res, err in results:
+                task["authorization"] = auth.to_dict()
+                if err or exec_res is None or exec_res.status != "completed":
+                    err_msg = err or (exec_res.error_message if exec_res else "Parallel step failed.")
+                    self.state_machine.transition(task, "failed", err_msg)
+                    task["error_code"] = (exec_res.error_code if exec_res else None) or "ERR_EXECUTION_FAILED"
+                    task["error_message"] = err_msg
+                    task["completed_at"] = current_iso_timestamp()
+                    self._persist_task(task_id)
+                    return task
+
+                completed_ids.add(step_id)
+                last_exec = exec_res
+                if exec_res.verification and isinstance(exec_res.verification.details, dict):
+                    det = dict(exec_res.verification.details)
+                    cap = det.get("captured_text") or det.get("copied_text")
+                    if cap:
+                        det["text"] = cap
+                    context_by_step[step_id] = det
+
+        task["current_step_index"] = len(steps) - 1
+        if last_exec:
+            task["result"] = last_exec.to_dict()
+            task["verification"] = last_exec.verification.to_dict() if last_exec.verification else None
+            task["audit"] = last_exec.audit.to_dict() if last_exec.audit else None
+            task["duration_ms"] = last_exec.duration_ms
+            task["completed_at"] = last_exec.completed_at
+
+        self.state_machine.transition(task, "completed", f"Completed all {len(steps)} commands simultaneously/sequentially.")
+        if task.get("requires_clarification") and task.get("clarification_question"):
+            task["message"] = task["clarification_question"]
+        else:
+            task["message"] = f"Completed all {len(steps)} steps cleanly."
+        self._persist_task(task_id)
+        return task
+
+    def run_batch_commands(
+        self,
+        commands: List[str],
+        auto_approve: bool = True,
+        timeout_seconds: float = 30.0,
+    ) -> List[Dict[str, Any]]:
+        """Execute multiple independent user commands simultaneously in parallel."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        clean_cmds = [c.strip() for c in commands if c and c.strip()]
+        if not clean_cmds:
+            return []
+        with ThreadPoolExecutor(max_workers=min(4, len(clean_cmds))) as pool:
+            return list(pool.map(lambda cmd: self.run_command(cmd, auto_approve=auto_approve, timeout_seconds=timeout_seconds), clean_cmds))

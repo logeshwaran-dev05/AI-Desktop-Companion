@@ -211,8 +211,16 @@ class WindowsAutomationExecutor:
                         )
                         final_url = f"https://mail.google.com/mail/?{qs}"
                         gmail_prefilled = bool(body_txt)
+            elif "." in target_norm and " " not in target_norm:
+                domain_url = target_norm if target_norm.startswith(("http://", "https://")) else f"https://{target_norm}"
+                if query:
+                    final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(f'site:{target_norm} {query}')}"
+                else:
+                    final_url = domain_url
+            elif query:
+                final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(f'site:{target_norm}.com {query}')}" if target_norm not in ("google", "web", "browser", "search") else f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
             else:
-                final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query or request.target)}"
+                final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(request.target)}"
 
             self._open_url(final_url, profile_dir=profile_dir, profile_name=profile_name)
             evidence = VerificationEvidence(
@@ -223,6 +231,7 @@ class WindowsAutomationExecutor:
                     "target": request.target,
                     "url": final_url,
                     "query": query,
+                    **({"search_query": query} if query else {}),
                     "type": "web_search",
                     **({"gmail_compose_prefilled": True} if gmail_prefilled else {}),
                 },
@@ -409,15 +418,6 @@ class WindowsAutomationExecutor:
             from windows_automation.gui_primitives import click_youtube_result, focus_window_by_title
             target_win = request.target or "YouTube"
             params = request.parameters or {}
-            delay_before = float(params.get("delay_before_click", 1.5))
-            if delay_before > 0:
-                time.sleep(min(delay_before, 10.0))
-
-            if target_win and target_win not in {"active_window", ""}:
-                focus_window_by_title(target_win)
-            else:
-                focus_window_by_title("YouTube") or focus_window_by_title("Chrome") or focus_window_by_title("Edge")
-
             ordinal = params.get("ordinal_index")
             if ordinal is None or (ordinal == 1 and str(request.target or "").lower().strip() not in ("", "youtube")):
                 target_str = str(request.target or "").lower().strip()
@@ -431,15 +431,52 @@ class WindowsAutomationExecutor:
                 else:
                     ordinal = 1
 
-            if target_win and target_win not in {"active_window", ""}:
-                click_youtube_result(ordinal_index=int(ordinal), target=target_win)
+            idx_1based = max(1, int(ordinal))
+            yt_query = params.get("search_query") or params.get("query") or ""
+            resolved_watch_url = None
+            if yt_query:
+                # Dynamically resolve the exact N-th videoId from YouTube instead of relying on screen pixels
+                try:
+                    import re as _re
+                    import urllib.parse as _parse
+                    import urllib.request as _req
+                    yt_search_url = f"https://www.youtube.com/results?search_query={_parse.quote_plus(yt_query)}"
+                    yt_req = _req.Request(yt_search_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+                    with _req.urlopen(yt_req, timeout=3.0) as resp:
+                        html = resp.read(350000).decode("utf-8", errors="ignore")
+                        seen_ids = []
+                        for vid in _re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html):
+                            if vid not in seen_ids:
+                                seen_ids.append(vid)
+                        if len(seen_ids) >= idx_1based:
+                            resolved_watch_url = f"https://www.youtube.com/watch?v={seen_ids[idx_1based - 1]}"
+                except Exception:
+                    resolved_watch_url = None
+
+            if resolved_watch_url:
+                self._open_url(resolved_watch_url, profile_dir=params.get("profile_dir"), profile_name=params.get("profile_name"))
+                method_used = "youtube_nth_video_url"
             else:
-                click_youtube_result(ordinal_index=int(ordinal))
+                delay_before = float(params.get("delay_before_click", 1.5))
+                if delay_before > 0:
+                    time.sleep(min(delay_before, 10.0))
+
+                if target_win and target_win not in {"active_window", ""}:
+                    focus_window_by_title(target_win)
+                else:
+                    focus_window_by_title("YouTube") or focus_window_by_title("Chrome") or focus_window_by_title("Edge")
+
+                if target_win and target_win not in {"active_window", ""}:
+                    click_youtube_result(ordinal_index=idx_1based, target=target_win)
+                else:
+                    click_youtube_result(ordinal_index=idx_1based)
+                method_used = "click_youtube_result"
+
             evidence = VerificationEvidence(
                 verified=True,
-                method="click_youtube_result",
+                method=method_used,
                 verification_status="verified",
-                details={"ordinal_index": int(ordinal), "target": target_win},
+                details={"ordinal_index": idx_1based, "target": target_win, **({"url": resolved_watch_url} if resolved_watch_url else {})},
             )
             return ExecutionResult(
                 action_id=request.action_id,
@@ -510,9 +547,13 @@ class WindowsAutomationExecutor:
             captured_text = raw_copied.strip()
             if prompt_sent and prompt_sent in captured_text:
                 captured_text = captured_text.split(prompt_sent, 1)[-1].strip()
-            for footer_marker in ("ChatGPT can make mistakes", "Ask anything", "Gemini can make mistakes"):
-                if footer_marker in captured_text:
-                    captured_text = captured_text.split(footer_marker, 1)[0].strip()
+            import re as _re
+            captured_text = _re.split(
+                r"\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini))\b",
+                captured_text,
+                maxsplit=1,
+                flags=_re.IGNORECASE,
+            )[0].strip()
             if captured_text:
                 set_clipboard_text(captured_text)
             evidence = VerificationEvidence(

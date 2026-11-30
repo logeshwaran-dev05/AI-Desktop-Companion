@@ -1,9 +1,9 @@
 {
-  "version": "1.0.10",
+  "version": "1.0.11",
   "name": "JM Vertex AI Desktop Companion",
-  "releaseDate": "2026-11-29",
+  "releaseDate": "2026-11-30",
   "downloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Full human-activity polish: auto-focuses source app on copy, auto-launches closed paste destinations (e.g. Notepad), guards Gmail Compose To: field from double-paste, and supports copy_text/paste_text actions."
+  "releaseNotes": "Removed hardcoded YouTube coordinates/web lists/key limits in windows_automation, added dynamic multi-command splitting + simultaneous wave/batch parallel execution across independent tasks."
 }

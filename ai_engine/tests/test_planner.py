@@ -676,6 +676,33 @@ class TestTaskPlanner(unittest.TestCase):
         self.assertEqual(res.steps[1].action, "type_text")
         self.assertEqual(res.steps[1].parameters["text"], "hi")
 
+    def test_dynamic_multi_command_simultaneous_splitting(self):
+        res = self.planner.process_command(
+            CommandRequest(text="open notepad and open calculator and play believer on youtube")
+        )
+        self.assertEqual(res.status, "plan_ready")
+        self.assertEqual(res.intent, "multi_step")
+        self.assertEqual(len(res.steps), 3)
+        self.assertEqual([s.depends_on for s in res.steps], [[], [], []])
+
+        chained = self.planner.process_command(
+            CommandRequest(text="open notepad and type hello, then open calculator; go to github.com")
+        )
+        self.assertEqual(chained.status, "plan_ready")
+        self.assertEqual(len(chained.steps), 4)
+        self.assertEqual(chained.steps[0].action, "open_application")
+        self.assertEqual(chained.steps[1].action, "type_text")
+        self.assertEqual(chained.steps[1].depends_on, [1])
+        self.assertEqual(chained.steps[2].depends_on, [])
+        self.assertEqual(chained.steps[3].action, "navigate_url")
+
+    def test_dynamic_domain_search(self):
+        res = self.planner.process_command(CommandRequest(text="search python on reddit.com"))
+        self.assertEqual(res.status, "plan_ready")
+        self.assertEqual(res.steps[0].action, "search_web_app")
+        self.assertEqual(res.steps[0].target, "reddit.com")
+        self.assertEqual(res.steps[0].parameters["query"], "python")
+
 
 if __name__ == "__main__":
     unittest.main()

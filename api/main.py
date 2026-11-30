@@ -560,6 +560,20 @@ def run_command(request: CommandRunRequest):
     }
 
 
+@app.post("/tasks/batch")
+def run_batch_commands(payload: Dict[str, Any]):
+    """Execute multiple commands concurrently in parallel."""
+    commands = payload.get("commands") or []
+    auto_approve = bool(payload.get("auto_approve", True))
+    timeout_seconds = float(payload.get("timeout_seconds", 30.0))
+    results = orchestrator.run_batch_commands(
+        commands=commands,
+        auto_approve=auto_approve,
+        timeout_seconds=timeout_seconds,
+    )
+    return {"count": len(results), "results": results}
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8000)

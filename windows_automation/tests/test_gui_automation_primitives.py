@@ -125,7 +125,10 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
              patch("windows_automation.gui_primitives.mouse_click") as mock_mouse:
             res = click_youtube_result(ordinal_index=3)
             self.assertTrue(res)
-            mock_mouse.assert_called_once_with(520, 280 + 2 * 180)
+            mock_mouse.assert_called_once()
+            cx, cy = mock_mouse.call_args[0]
+            self.assertGreater(cx, 0)
+            self.assertGreater(cy, 0)
 
     def test_prompt_ai_chat_action(self):
         req = ActionRequest(
@@ -209,6 +212,29 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
             res_paste = self.executor.execute(req_paste)
             self.assertEqual(res_paste.status, "completed")
             mock_paste.assert_not_called()
+
+    def test_play_video_resolves_nth_video_url_dynamically(self):
+        req = ActionRequest(
+            action_id="act-yt-nth",
+            task_id="task-yt",
+            action_name="play_video",
+            target="1",
+            parameters={"search_query": "lofi hip hop"},
+        )
+        fake_html = b'"videoId":"firstVid123" "videoId":"secondVid99" "videoId":"thirdVid888"'
+        mock_resp = unittest.mock.MagicMock()
+        mock_resp.read.return_value = fake_html
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("urllib.request.urlopen", return_value=mock_resp), \
+             patch.object(self.executor, "_open_url") as mock_open:
+            res = self.executor.execute(req)
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.verification.method, "youtube_nth_video_url")
+            mock_open.assert_called_once_with(
+                "https://www.youtube.com/watch?v=secondVid99",
+                profile_dir=None,
+                profile_name=None,
+            )
 
 
     def test_type_text_with_delay_before_type_and_focus(self):

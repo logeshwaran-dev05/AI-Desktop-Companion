@@ -72,6 +72,56 @@ class TestMultiStepOrchestration(unittest.TestCase):
         self.assertEqual(task["status"], "completed")
         self.mock_adapter.execute_plan_step.assert_called_once()
 
+    def test_parallel_wave_execution_runs_independent_commands(self):
+        def fake_exec(step, task_id, authorization, timeout_seconds=10.0):
+            return ExecutionResult(
+                action_id=f"act_{step.step_id}",
+                task_id=task_id,
+                status="completed",
+                verification_status="verified",
+                started_at="2026-11-30T20:00:00Z",
+                completed_at="2026-11-30T20:00:01Z",
+                duration_ms=5,
+                verification=VerificationEvidence(
+                    verified=True,
+                    method=step.action,
+                    verification_status="verified",
+                    details={"target": step.target},
+                ),
+            )
+
+        self.mock_adapter.execute_plan_step.side_effect = fake_exec
+        task = self.orchestrator.run_command(
+            "open notepad and open calculator and play believer on youtube"
+        )
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(self.mock_adapter.execute_plan_step.call_count, 3)
+
+    def test_batch_concurrent_commands(self):
+        def fake_exec(step, task_id, authorization, timeout_seconds=10.0):
+            return ExecutionResult(
+                action_id=f"act_{step.step_id}",
+                task_id=task_id,
+                status="completed",
+                verification_status="verified",
+                started_at="2026-11-30T20:00:00Z",
+                completed_at="2026-11-30T20:00:01Z",
+                duration_ms=5,
+                verification=VerificationEvidence(
+                    verified=True,
+                    method=step.action,
+                    verification_status="verified",
+                    details={"target": step.target},
+                ),
+            )
+
+        self.mock_adapter.execute_plan_step.side_effect = fake_exec
+        results = self.orchestrator.run_batch_commands(
+            ["open notepad", "open calculator"]
+        )
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(r["status"] == "completed" for r in results))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -622,9 +622,9 @@ export default function App() {
 
     const isHumanActivityCmd =
       !specificChoice &&
-      /\b(type|write|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|\b(and|adn|nad)\s+(?:type|write|enter|ask|click|play|paste|search)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+      (/\b(type|write|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|\b(and|adn|nad)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit)\b|[;]|(?:\bthen\b|\bafter\s+that\b)|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
         rawText.trim()
-      )
+      ))
 
     if (isHumanActivityCmd) {
       try {

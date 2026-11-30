@@ -93,16 +93,32 @@ VK_CODES = {
     "escape": 0x1B,
     "space": 0x20,
     "backspace": 0x08,
+    "delete": 0x2E,
+    "del": 0x2E,
+    "insert": 0x2D,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pgup": 0x21,
+    "pagedown": 0x22,
+    "pgdn": 0x22,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "capslock": 0x14,
+    "printscreen": 0x2C,
+    "win": 0x5B,
+    "lwin": 0x5B,
+    "windows": 0x5B,
+    "meta": 0x5B,
     "ctrl": 0x11,
     "control": 0x11,
     "alt": 0x12,
     "shift": 0x10,
-    "c": 0x43,
-    "v": 0x56,
-    "a": 0x41,
-    "x": 0x58,
-    "s": 0x53,
-    "z": 0x5A,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
+    **{chr(c): c for c in range(ord("a"), ord("z") + 1)},
+    **{str(d): ord("0") + d for d in range(10)},
 }
 
 
@@ -294,12 +310,26 @@ def focus_window_by_title(title_substring: str) -> bool:
         user32.EnumWindows(enum_notepad_class, 0)
         found_hwnd = class_hwnd or _find_hwnd("Untitled")
 
-    if not found_hwnd and title_substring.lower() in ("chatgpt", "gemini", "youtube", "claude"):
-        # Fallback to browser window if web app is open in an existing Chrome/Edge tab
-        for browser_needle in ("Chrome", "Edge", "Brave"):
-            found_hwnd = _find_hwnd(browser_needle)
-            if found_hwnd:
-                break
+    if not found_hwnd:
+        # Dynamically check if target corresponds to any web/hybrid app in catalogue or looks like a web domain
+        sub_lower = title_substring.lower().strip()
+        is_web_target = "." in sub_lower or sub_lower in ("browser", "web")
+        if not is_web_target:
+            try:
+                from ai_engine.catalogue import get_installed_apps
+                for app_meta in get_installed_apps():
+                    if app_meta.get("type") in ("web", "hybrid"):
+                        names = [app_meta["app_name"].lower(), app_meta["app_id"].lower(), *[a.lower() for a in app_meta.get("aliases", [])]]
+                        if sub_lower in names:
+                            is_web_target = True
+                            break
+            except Exception:
+                is_web_target = sub_lower in ("chatgpt", "gemini", "youtube", "claude", "gmail")
+        if is_web_target:
+            for browser_needle in ("Chrome", "Edge", "Brave", "Firefox", "Opera"):
+                found_hwnd = _find_hwnd(browser_needle)
+                if found_hwnd:
+                    break
 
     if found_hwnd:
         # Restore window if minimized
@@ -364,7 +394,8 @@ def clipboard_paste(target_app: Optional[str] = None, text: Optional[str] = None
 
 def click_youtube_result(ordinal_index: int = 1, target: Optional[str] = None) -> bool:
     """
-    Focuses the YouTube/browser window and clicks the N-th video in search results.
+    Focuses the YouTube/browser window and clicks the N-th video in search results
+    using dynamic Win32 window/screen geometry (no static pixel coordinates).
     ordinal_index: 1-based index (e.g. 1 for 1st video, 2 for 2nd video).
     """
     if target and target not in {"active_window", ""}:
@@ -374,10 +405,26 @@ def click_youtube_result(ordinal_index: int = 1, target: Optional[str] = None) -
     time.sleep(0.5)
 
     idx = max(1, int(ordinal_index))
-    # Standard YouTube search layout coordinates on desktop screens
-    base_x = 520
-    base_y = 280 + (idx - 1) * 180
+    # Compute click position proportionally from active foreground window rect or dynamic screen metrics
+    click_x, click_y = 520, 280 + (idx - 1) * 180
+    if user32:
+        try:
+            hwnd = user32.GetForegroundWindow()
+            rect = wintypes.RECT()
+            if hwnd and user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                win_w = max(400, rect.right - rect.left)
+                win_h = max(300, rect.bottom - rect.top)
+                # Proportions of desktop YouTube search result cards inside browser viewport
+                click_x = rect.left + int(win_w * 0.35)
+                click_y = rect.top + int(win_h * 0.28) + (idx - 1) * int(win_h * 0.18)
+            else:
+                scr_w = user32.GetSystemMetrics(0) or 1920
+                scr_h = user32.GetSystemMetrics(1) or 1080
+                click_x = int(scr_w * 0.35)
+                click_y = int(scr_h * 0.28) + (idx - 1) * int(scr_h * 0.18)
+        except Exception:
+            pass
 
-    mouse_click(base_x, base_y)
+    mouse_click(click_x, click_y)
     return True
 

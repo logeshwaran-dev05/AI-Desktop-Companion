@@ -402,6 +402,11 @@ class TaskPlanner:
         if yt_compound is not None:
             return yt_compound
 
+        # 2.15 Dynamic arbitrary multi-command splitter (e.g. "open notepad and type hi, then open calculator and play believer")
+        multi_cmd = self._try_multi_command_split(text)
+        if multi_cmd is not None:
+            return multi_cmd
+
         # 2.2 Compound AI assistant prompting (ChatGPT / Gemini / Claude).
         ai_compound = self._try_ai_prompt_plan(text)
         if ai_compound is not None:
@@ -417,9 +422,9 @@ class TaskPlanner:
         if human_utility is not None:
             return human_utility
 
-        # 2.5 Search and playback commands (e.g. "play believer on youtube", "search python on google")
+        # 2.5 Search and playback commands (e.g. "play believer on youtube", "search python on google.com")
         search_match = re.search(
-            r"^(?:(?:please|can you|could you)\s+)?(?:(play|stream|listen to|search for|search|look up)\s+)(.+?)\s+(?:on|in)\s+([a-zA-Z0-9_\s]+)\s*[?.!]*$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:(play|stream|listen to|search for|search|look up)\s+)(.+?)\s+(?:on|in)\s+([a-zA-Z0-9_.\-\s]+)\s*[?.!]*$",
             text,
             re.IGNORECASE,
         )
@@ -445,6 +450,11 @@ class TaskPlanner:
                         app_id = app["app_id"]
                         app_display = app["app_name"]
                         break
+
+            # Allow any explicit web domain (e.g. "reddit.com", "amazon.in") dynamically
+            if not app_id and re.match(r"^[a-zA-Z0-9-]+\.(?:com|org|net|io|ai|dev|in|co|edu|gov)$", platform_name.strip(), re.IGNORECASE):
+                app_id = platform_name.strip().lower()
+                app_display = app_id
 
             if not app_id:
                 return self._response(
@@ -1195,3 +1205,68 @@ class TaskPlanner:
                     )
 
         return None
+
+    def _try_multi_command_split(self, text: str) -> Optional[PlannerResponse]:
+        """
+        Dynamically split arbitrary multi-command instructions spoken or typed together, e.g.:
+        - "open notepad and open calculator and play believer on youtube"
+        - "open notepad and type hello, then open calculator"
+        - "ask gemini what is docker; open spotify"
+        Preserves intra-clause dependencies while leaving independent commands parallelizable (depends_on=[]).
+        """
+        split_pattern = re.compile(
+            r"\s*(?:;|(?:\s*,?\s*(?:then|after that|and also|next)\s+)|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:open|launch|start|run|play|stream|search|find|look up|ask|tell|prompt|go to|visit|navigate to|press|hit|loop download|batch download|download all|copy|message|send)\b))\s*",
+            re.IGNORECASE,
+        )
+        clauses = [c.strip(" ,;") for c in split_pattern.split(text) if c and c.strip(" ,;")]
+        if len(clauses) <= 1:
+            return None
+
+        # Avoid splitting cohesive single-AI commands like "open chatgpt and ask X" or "open gemini and type Y"
+        if len(clauses) == 2 and re.match(
+            r"^(?:open|launch|start)\s+(?:chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)$",
+            clauses[0],
+            re.IGNORECASE,
+        ) and re.match(r"^(?:ask|tell|prompt|type|write)\b", clauses[1], re.IGNORECASE):
+            return None
+
+        all_steps: list[PlanStep] = []
+        apps: list[str] = []
+        step_offset = 0
+        clarifications: list[str] = []
+
+        for clause in clauses:
+            sub_res = self.process_command(CommandRequest(text=clause))
+            if sub_res.entities and sub_res.entities.application:
+                apps.append(sub_res.entities.application)
+            if sub_res.requires_clarification and sub_res.clarification_question:
+                clarifications.append(sub_res.clarification_question)
+            if not sub_res.steps:
+                continue
+            for st in sub_res.steps:
+                shifted_deps = [d + step_offset for d in (st.depends_on or [])]
+                all_steps.append(
+                    PlanStep(
+                        step_id=st.step_id + step_offset,
+                        action=st.action,
+                        target=st.target,
+                        depends_on=shifted_deps,
+                        expected_outcome=st.expected_outcome,
+                        parameters=dict(st.parameters or {}),
+                    )
+                )
+            step_offset = len(all_steps)
+
+        if not all_steps:
+            return None
+
+        return self._response(
+            intent="multi_step",
+            status="plan_ready",
+            message=f"Multi-command plan ready ({len(clauses)} commands, {len(all_steps)} steps).",
+            application=", ".join(dict.fromkeys(apps)) if apps else None,
+            parameters={"command_count": len(clauses), "clauses": clauses},
+            steps=all_steps,
+            requires_clarification=bool(clarifications),
+            clarification_question=" ".join(clarifications) if clarifications else None,
+        )
