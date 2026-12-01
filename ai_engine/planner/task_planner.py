@@ -432,21 +432,59 @@ class TaskPlanner:
             query = search_match.group(2).strip().rstrip("?.!,")
             platform_name = search_match.group(3).strip().rstrip("?.!,")
 
-            # Resolve platform name
+            # Resolve platform name.
+            # Prefer exact web-service matches before native application discovery.
             from ai_engine.catalogue import get_installed_apps
-            res_status, record, _ = self._resolve_application(platform_name)
+
             app_id = None
             app_display = None
-            if res_status != "unsupported" and record:
-                app_id = record.app_id
-                app_id = app_id[4:] if app_id.startswith("app_") else app_id
-                app_display = record.display_name
-            else:
-                # Check AI Engine catalogue (handles web apps like YouTube, Google, Spotify)
-                p_norm = platform_name.lower().strip()
-                for app in get_installed_apps():
-                    candidates = [app["app_name"].lower(), app["app_id"].lower(), *[a.lower() for a in app.get("aliases", [])]]
-                    if p_norm in candidates:
+            platform_normalized = platform_name.lower().strip()
+            catalogue_apps = get_installed_apps()
+
+            # 1. Check exact matches among web services first.
+            for app in catalogue_apps:
+                if app.get("type") != "web":
+                    continue
+
+                candidates = [
+                    app.get("app_name", "").lower().strip(),
+                    app.get("app_id", "").lower().strip(),
+                    *[
+                        alias.lower().strip()
+                        for alias in app.get("aliases", [])
+                    ],
+                ]
+
+                if platform_normalized in candidates:
+                    app_id = app["app_id"]
+                    app_display = app["app_name"]
+                    break
+
+            # 2. If no web service matches, use Windows Automation.
+            if not app_id:
+                res_status, record, _ = self._resolve_application(
+                    platform_name
+                )
+
+                if res_status != "unsupported" and record:
+                    app_id = record.app_id
+                    if app_id.startswith("app_"):
+                        app_id = app_id[4:]
+                    app_display = record.display_name
+
+            # 3. Check remaining AI Engine catalogue entries as a fallback.
+            if not app_id:
+                for app in catalogue_apps:
+                    candidates = [
+                        app.get("app_name", "").lower().strip(),
+                        app.get("app_id", "").lower().strip(),
+                        *[
+                            alias.lower().strip()
+                            for alias in app.get("aliases", [])
+                        ],
+                    ]
+
+                    if platform_normalized in candidates:
                         app_id = app["app_id"]
                         app_display = app["app_name"]
                         break
