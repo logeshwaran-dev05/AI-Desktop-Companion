@@ -3,7 +3,6 @@ import re
 from typing import Any, TypeAlias
 
 from windows_automation.adapter import WindowsAutomationAdapter
-from windows_automation.browser_profiles import resolve_profile_directory
 
 
 EntityValue: TypeAlias = str | int | None
@@ -59,6 +58,68 @@ class EntityExtractor:
         text = re.sub(r"\s+", " ", text)
 
         return text
+
+    # ---------------------------------------------------------
+    # PROFILE EXTRACTION
+    # ---------------------------------------------------------
+
+    def _extract_profile_name(self, text: str) -> str | None:
+        """
+        Extract a browser profile or account name without
+        depending on a particular browser.
+        """
+
+        pattern = (
+            r".*\b(?:using|on|with)\s+(?:my\s+)?"
+            r"(.+?)\s+(?:profile|account)\b"
+        )
+
+        match = re.search(
+            pattern,
+            text,
+            re.IGNORECASE,
+        )
+
+        if not match:
+            return None
+
+        profile_name = match.group(1).strip()
+
+        # Discover application names and aliases dynamically.
+        catalogue = self.adapter.get_catalogue()
+        records = catalogue.get_all()
+
+        application_suffixes: set[str] = set()
+
+        for record in records:
+            if isinstance(record.display_name, str):
+                application_suffixes.add(
+                    record.display_name.casefold().strip()
+                )
+
+            for alias in record.aliases or []:
+                if isinstance(alias, str):
+                    application_suffixes.add(
+                        alias.casefold().strip()
+                    )
+
+        # Remove a trailing application name only when a
+        # separate profile name exists before it.
+        for suffix in sorted(
+            application_suffixes,
+            key=len,
+            reverse=True,
+        ):
+            if (
+                suffix
+                and profile_name.casefold().endswith(" " + suffix)
+            ):
+                profile_name = profile_name[
+                    :-(len(suffix))
+                ].strip()
+                break
+
+        return profile_name or None
 
     # ---------------------------------------------------------
     # APPLICATION MATCHING
@@ -377,48 +438,31 @@ class EntityExtractor:
             "status": "success",
         }
 
-        # 1. Extract browser profile information.
+        # 1. Extract profile information without browser-specific logic.
+        profile_name = self._extract_profile_name(text)
 
-        profile_pattern = (
-            r"\b(?:using|on|with)\s+(?:my\s+)?"
-            r"(.+?)\s+(?:chrome\s+)?"
-            r"(?:profile|account)\b"
-        )
+        app_search_text = lower_text
 
-        profile_match = re.search(
-            profile_pattern,
-            text,
-            re.IGNORECASE,
-        )
+        if profile_name:
+            entities["profile_name"] = profile_name
 
-        if not profile_match:
+            # Windows Automation resolves the actual directory.
+            # AI Engine only extracts the requested profile name.
+            entities["profile_directory"] = None
+
+            # Exclude the profile description from application matching.
             profile_match = re.search(
-                r"\b(?:using|on)\s+(?:my\s+)?"
-                r"([A-Za-z0-9_-]+)\b"
-                r"(?=\s*(?:,|$))",
+                r".*\b(?:using|on|with)\s+(?:my\s+)?"
+                r".+?\s+(?:profile|account)\b",
                 text,
                 re.IGNORECASE,
             )
 
-        # Exclude profile description from application matching.
-        app_search_text = lower_text
-
-        if profile_match:
-            profile_name = profile_match.group(1).strip()
-
-            entities["profile_name"] = profile_name
-
-            entities["profile_directory"] = (
-                resolve_profile_directory(
-                    browser="chrome",
-                    requested_profile=profile_name,
+            if profile_match:
+                app_search_text = (
+                    lower_text[:profile_match.start()]
+                    + lower_text[profile_match.end():]
                 )
-            )
-
-            app_search_text = (
-                lower_text[:profile_match.start()]
-                + lower_text[profile_match.end():]
-            )
 
         # 2. Extract dynamically discovered application.
         entities["application"] = self._match_application(

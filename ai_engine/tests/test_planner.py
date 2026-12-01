@@ -582,7 +582,7 @@ class TestTaskPlanner(unittest.TestCase):
         self.assertEqual(response.intent, "multi_step")
         self.assertEqual(len(response.steps), 2)
         self.assertEqual(response.steps[0].action, "open_application")
-        self.assertEqual(response.steps[0].target, "Notepad")
+        self.assertEqual(response.steps[0].target, "app_notepad")
         self.assertEqual(response.steps[1].action, "type_text")
         self.assertEqual(response.steps[1].parameters["text"], "hello team")
 
