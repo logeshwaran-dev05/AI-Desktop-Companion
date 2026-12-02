@@ -357,6 +357,117 @@ class TaskPlanner:
 
         return "unsupported", None, None
 
+    _TYPO_CONNECTORS = {
+        "adn": "and",
+        "nad": "and",
+        "abd": "and",
+        "thne": "then",
+        "tehn": "then",
+        "thn": "then",
+    }
+
+    _TYPO_VERBS = {
+        "opne": "open",
+        "opn": "open",
+        "oepn": "open",
+        "opem": "open",
+        "lauch": "launch",
+        "launh": "launch",
+        "launc": "launch",
+        "lnch": "launch",
+        "strt": "start",
+        "statr": "start",
+        "satrt": "start",
+        "tpye": "type",
+        "teyp": "type",
+        "teype": "type",
+        "tyep": "type",
+        "typr": "type",
+        "tye": "type",
+        "wirte": "write",
+        "wriet": "write",
+        "wtire": "write",
+        "wrte": "write",
+        "enetr": "enter",
+        "entet": "enter",
+        "serch": "search",
+        "saerch": "search",
+        "seach": "search",
+        "srch": "search",
+        "paly": "play",
+        "plya": "play",
+        "playe": "play",
+        "aks": "ask",
+        "sak": "ask",
+        "psate": "paste",
+        "paset": "paste",
+        "patse": "paste",
+        "coyp": "copy",
+        "cpoy": "copy",
+        "clsoe": "close",
+        "colse": "close",
+    }
+
+    _PAYLOAD_VERBS = {"type", "write", "enter", "ask", "tell", "prompt"}
+
+    @classmethod
+    def _normalize_command_typos(cls, text: str) -> str:
+        """
+        Normalize fast-typing typos in command verbs and connectors without altering
+        user text payloads (e.g. text typed into Notepad or prompts sent to AI).
+        """
+        if not text:
+            return text
+
+        tokens = text.split(" ")
+        out: list[str] = []
+        in_payload = False
+        expect_verb = True
+
+        for idx, tok in enumerate(tokens):
+            if not tok:
+                continue
+            trailing = ""
+            core = tok
+            while core and core[-1] in ",;":
+                trailing = core[-1] + trailing
+                core = core[:-1]
+
+            low = core.lower()
+
+            # Allow breaking out of payload only when followed by another action clause
+            if in_payload and low in {"and", "adn", "nad", "then", "thne", "tehn"}:
+                nxt = tokens[idx + 1].lower().rstrip(",;:") if idx + 1 < len(tokens) else ""
+                nxt_norm = cls._TYPO_VERBS.get(nxt, nxt)
+                if nxt_norm in {"open", "launch", "start", "run", "play", "stream", "search", "find", "ask", "tell", "prompt", "go", "visit", "navigate", "press", "hit", "copy", "paste", "message", "send", "close", "loop", "batch", "download"}:
+                    in_payload = False
+                    expect_verb = True
+
+            if not in_payload:
+                if low in cls._TYPO_CONNECTORS:
+                    core = cls._TYPO_CONNECTORS[low]
+                    low = core
+                    expect_verb = True
+                elif expect_verb and low in cls._TYPO_VERBS:
+                    core = cls._TYPO_VERBS[low]
+                    low = core
+                    expect_verb = False
+                elif low in {"and", "then", "next", "&"} or trailing.startswith((",", ";")):
+                    expect_verb = True
+                elif low not in {"please", "can", "you", "could"}:
+                    expect_verb = False
+
+                if low in cls._PAYLOAD_VERBS:
+                    in_payload = True
+            else:
+                if ";" in trailing or (trailing.endswith(",") and idx + 1 < len(tokens) and cls._TYPO_VERBS.get(tokens[idx + 1].lower(), tokens[idx + 1].lower()) in {"open", "launch", "start", "play", "search", "ask", "copy", "paste", "then", "next"}):
+                    in_payload = False
+                    expect_verb = True
+
+            out.append(core + trailing)
+
+        return " ".join(out)
+
     # ---------------------------------------------------------
     # MAIN COMMAND PROCESSING
     # ---------------------------------------------------------
@@ -370,8 +481,8 @@ class TaskPlanner:
         text = " ".join(
             (request.text or "").strip().split()
         )
-        # Normalize common fast-typing typos ("adn" -> "and", "nad" -> "and")
-        text = re.sub(r"\b(?:adn|nad)\b", "and", text, flags=re.IGNORECASE)
+        # Normalize common fast-typing typos ("adn" -> "and", "opne" -> "open", "tpye" -> "type", etc.)
+        text = self._normalize_command_typos(text)
 
         # 1. Empty input.
         if not text:
@@ -488,6 +599,23 @@ class TaskPlanner:
                         app_id = app["app_id"]
                         app_display = app["app_name"]
                         break
+
+            # Allow fuzzy web-service matching for typos like "youtbe" or "gogle"
+            if not app_id and " " not in platform_normalized and len(platform_normalized) >= 4:
+                best_ratio = 0.0
+                best_app = None
+                for app in catalogue_apps:
+                    for cand in [app.get("app_name", ""), app.get("app_id", ""), *(app.get("aliases", []) or [])]:
+                        c_low = cand.lower().strip()
+                        if not c_low:
+                            continue
+                        ratio = SequenceMatcher(None, platform_normalized, c_low).ratio()
+                        if ratio > best_ratio:
+                            best_ratio = ratio
+                            best_app = app
+                if best_app is not None and best_ratio >= 0.80:
+                    app_id = best_app["app_id"]
+                    app_display = best_app["app_name"]
 
             # Allow any explicit web domain (e.g. "reddit.com", "amazon.in") dynamically
             if not app_id and re.match(r"^[a-zA-Z0-9-]+\.(?:com|org|net|io|ai|dev|in|co|edu|gov)$", platform_name.strip(), re.IGNORECASE):
@@ -895,9 +1023,9 @@ class TaskPlanner:
         )
 
     def _try_open_and_type_plan(self, text: str) -> Optional[PlannerResponse]:
-        """Handle 'open <app> and type/write <text>' day-to-day workflow."""
+        """Handle 'open <app> and/then/, type/write <text>' day-to-day workflow."""
         m = re.match(
-            r"^(?:(?:please|can you|could you)\s+)?(?:open|launch|start)\s+([a-zA-Z0-9_\s]+?)\s+and\s+(?:type|write|enter)\s+(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:open|launch|start)\s+([a-zA-Z0-9_\s]+?)\s*(?:and|,?\s*then|,)\s+(?:type|write|enter)\s+(.+)$",
             text,
             re.IGNORECASE,
         )
@@ -1029,6 +1157,51 @@ class TaskPlanner:
                         depends_on=[],
                         expected_outcome=f"Paste clipboard content into {dst}.",
                         parameters={},
+                    )
+                ],
+            )
+
+        # 2.5 Standalone typing: "type hello" / "write good morning" / "type hello in notepad"
+        type_only = re.match(
+            r"^(?:(?:please|can you|could you)\s+)?(?:type|write|enter)\s+(.+)$",
+            text,
+            re.IGNORECASE,
+        )
+        if type_only:
+            raw_body = type_only.group(1).strip()
+            target_win = "active_window"
+            typed_text = raw_body
+            dest_match = re.match(r"^(.+?)\s+(?:in|into|inside)\s+([a-zA-Z0-9_\s]+)$", raw_body, re.IGNORECASE)
+            if dest_match:
+                cand_app = dest_match.group(2).strip()
+                res_s, rec, _ = self._resolve_application(cand_app)
+                if res_s == "resolved" and rec is not None:
+                    typed_text = dest_match.group(1).strip()
+                    target_win = rec.display_name
+            if re.match(
+                r"^(?:an?\s+)?(?:few\s+lines|something|anything|a\s+(?:short\s+)?note|some\s+text)(?:\s+(?:on\s+yo?ur\s+own|for\s+me|yourself))?$",
+                typed_text,
+                re.IGNORECASE,
+            ):
+                typed_text = (
+                    "Hello from OmniCompanion!\n"
+                    "Your AI Desktop Companion is ready to help with your daily tasks.\n"
+                    "Have a productive and awesome day!"
+                )
+            return self._response(
+                intent="type_text",
+                status="plan_ready",
+                message=f"Type text into {target_win} ready.",
+                application=target_win if target_win != "active_window" else None,
+                parameters={"text": typed_text},
+                steps=[
+                    PlanStep(
+                        step_id=1,
+                        action="type_text",
+                        target=target_win,
+                        depends_on=[],
+                        expected_outcome=f"Type '{typed_text}' into {target_win}.",
+                        parameters={"text": typed_text, "press_enter": False},
                     )
                 ],
             )
@@ -1246,15 +1419,42 @@ class TaskPlanner:
         """
         Dynamically split arbitrary multi-command instructions spoken or typed together, e.g.:
         - "open notepad and open calculator and play believer on youtube"
+        - "open notepad, calculator, and chrome"
+        - "open notepad & calculator"
         - "open notepad and type hello, then open calculator"
         - "ask gemini what is docker; open spotify"
         Preserves intra-clause dependencies while leaving independent commands parallelizable (depends_on=[]).
         """
         split_pattern = re.compile(
-            r"\s*(?:;|(?:\s*,?\s*(?:then|after that|and also|next)\s+)|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:open|launch|start|run|play|stream|search|find|look up|ask|tell|prompt|go to|visit|navigate to|press|hit|loop download|batch download|download all|copy|message|send)\b))\s*",
+            r"\s*(?:;|(?:\s*,?\s*(?:then|after that|and also|next)\s+)|(?:\s+&\s+)|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:open|launch|start|run|play|stream|search|find|look up|ask|tell|prompt|go to|visit|navigate to|press|hit|loop download|batch download|download all|copy|message|send)\b))\s*",
             re.IGNORECASE,
         )
         clauses = [c.strip(" ,;") for c in split_pattern.split(text) if c and c.strip(" ,;")]
+
+        # Also expand shorthand multi-app lists like "open notepad and calculator" or "open notepad, calculator, paint"
+        if len(clauses) == 1:
+            shorthand = re.match(
+                r"^(?:(?:please|can you|could you)\s+)?(open|launch|start)\s+(.+)$",
+                text,
+                re.IGNORECASE,
+            )
+            if shorthand and not re.search(r"\b(?:type|write|enter|ask|tell|prompt|play|search)\b", shorthand.group(2), re.IGNORECASE):
+                verb = shorthand.group(1)
+                raw_targets = [
+                    t.strip()
+                    for t in re.split(r"\s*(?:,|\band\b|&)\s*", shorthand.group(2))
+                    if t and t.strip()
+                ]
+                if len(raw_targets) > 1:
+                    # Only expand if at least two items resolve cleanly as apps/domains (prevents splitting single spaced app names)
+                    resolved_count = 0
+                    for cand in raw_targets:
+                        st, _, _ = self._resolve_application(cand)
+                        if st == "resolved" or re.match(r"^[a-zA-Z0-9-]+\.[a-z]{2,}$", cand, re.IGNORECASE):
+                            resolved_count += 1
+                    if resolved_count >= 2:
+                        clauses = [f"{verb} {t}" for t in raw_targets]
+
         if len(clauses) <= 1:
             return None
 
@@ -1270,6 +1470,8 @@ class TaskPlanner:
         apps: list[str] = []
         step_offset = 0
         clarifications: list[str] = []
+        last_app_name: Optional[str] = None
+        last_open_step_id: Optional[int] = None
 
         for clause in clauses:
             sub_res = self.process_command(CommandRequest(text=clause))
@@ -1281,16 +1483,35 @@ class TaskPlanner:
                 continue
             for st in sub_res.steps:
                 shifted_deps = [d + step_offset for d in (st.depends_on or [])]
+                step_target = st.target
+                step_params = dict(st.parameters or {})
+                # If a follow-up clause is standalone type/paste targeting active_window after opening an app, chain it cleanly
+                if (
+                    st.action in ("type_text", "clipboard_paste", "paste_text")
+                    and step_target in ("active_window", "")
+                    and last_app_name is not None
+                    and last_open_step_id is not None
+                    and not shifted_deps
+                ):
+                    step_target = last_app_name
+                    shifted_deps = [last_open_step_id]
+                    if st.action == "type_text":
+                        step_params.setdefault("delay_before_type", 2.0)
+
+                new_step_id = st.step_id + step_offset
                 all_steps.append(
                     PlanStep(
-                        step_id=st.step_id + step_offset,
+                        step_id=new_step_id,
                         action=st.action,
-                        target=st.target,
+                        target=step_target,
                         depends_on=shifted_deps,
                         expected_outcome=st.expected_outcome,
-                        parameters=dict(st.parameters or {}),
+                        parameters=step_params,
                     )
                 )
+                if st.action in ("open_application", "open_website", "navigate_url"):
+                    last_app_name = sub_res.entities.application or step_target
+                    last_open_step_id = new_step_id
             step_offset = len(all_steps)
 
         if not all_steps:

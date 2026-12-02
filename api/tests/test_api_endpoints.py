@@ -43,7 +43,7 @@ class TestAPIEndpoints(unittest.TestCase):
         steps = response["steps"]
         assert isinstance(steps, list)
         self.assertEqual(len(steps), 1)
-        self.assertEqual(steps[0]["target"], "Notepad")
+        self.assertEqual(steps[0]["target"], "app_notepad")
 
     def test_create_plan_requires_clarification(self):
         request = PlanRequest(text="Open")

@@ -703,6 +703,32 @@ class TestTaskPlanner(unittest.TestCase):
         self.assertEqual(res.steps[0].target, "reddit.com")
         self.assertEqual(res.steps[0].parameters["query"], "python")
 
+    def test_typo_commands_and_typing_tolerance(self):
+        res = self.planner.process_command(CommandRequest(text="opne notpad adn teype hello world"))
+        self.assertEqual(res.status, "plan_ready")
+        self.assertEqual(res.intent, "multi_step")
+        self.assertEqual(res.steps[0].action, "open_application")
+        self.assertEqual(res.steps[0].target, "app_notepad")
+        self.assertEqual(res.steps[1].action, "type_text")
+        self.assertEqual(res.steps[1].parameters["text"], "hello world")
+
+        yt_typo = self.planner.process_command(CommandRequest(text="paly believer on youtbe"))
+        self.assertEqual(yt_typo.status, "plan_ready")
+        self.assertEqual(yt_typo.steps[0].action, "search_web_app")
+        self.assertEqual(yt_typo.steps[0].target, "youtube")
+
+    def test_standalone_type_and_shorthand_multi_apps(self):
+        standalone = self.planner.process_command(CommandRequest(text="tpye good morning"))
+        self.assertEqual(standalone.status, "plan_ready")
+        self.assertEqual(standalone.steps[0].action, "type_text")
+        self.assertEqual(standalone.steps[0].parameters["text"], "good morning")
+
+        shorthand = self.planner.process_command(CommandRequest(text="open notepad and calculator"))
+        self.assertEqual(shorthand.status, "plan_ready")
+        self.assertEqual(shorthand.intent, "multi_step")
+        self.assertEqual(len(shorthand.steps), 2)
+        self.assertEqual([s.depends_on for s in shorthand.steps], [[], []])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -285,6 +285,8 @@ class WindowsAutomationExecutor:
         if request.action_name == "type_text":
             from windows_automation.gui_primitives import type_text, focus_window_by_title
             target_win = request.target
+            if target_win and target_win.lower().startswith("app_"):
+                target_win = target_win[4:]
             params = request.parameters or {}
             delay_val = params.get("delay_before_type")
             if delay_val is not None:
@@ -716,10 +718,11 @@ class WindowsAutomationExecutor:
             # Check for web fallback
             from ai_engine.catalogue import get_installed_apps
             target_norm = request.target.lower().strip()
+            target_base = target_norm[4:] if target_norm.startswith("app_") else target_norm
             fallback_url = None
             for app_meta in get_installed_apps():
                 candidates = [app_meta["app_name"].lower(), app_meta["app_id"].lower(), *[a.lower() for a in app_meta.get("aliases", [])]]
-                if target_norm in candidates:
+                if target_norm in candidates or target_base in candidates:
                     fallback_url = app_meta.get("fallback_url") or app_meta.get("web_url")
                     break
 

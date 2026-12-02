@@ -620,17 +620,30 @@ export default function App() {
 
     let taskResult: import('./companion').DesktopTaskResult | null = null
 
+    const typoPreCheck = rawText
+      .trim()
+      .replace(/\b(?:adn|nad|abd)\b/gi, 'and')
+      .replace(/\b(?:thne|tehn)\b/gi, 'then')
+      .replace(/\b(?:opne|opn|oepn|opem)\b/gi, 'open')
+      .replace(/\b(?:tpye|teyp|teype|tyep|typr)\b/gi, 'type')
+      .replace(/\b(?:wirte|wriet|wtire)\b/gi, 'write')
+      .replace(/\b(?:serch|saerch|seach)\b/gi, 'search')
+      .replace(/\b(?:paly|plya)\b/gi, 'play')
+      .replace(/\b(?:aks|sak)\b/gi, 'ask')
+      .replace(/\b(?:psate|paset)\b/gi, 'paste')
+      .replace(/\b(?:coyp|cpoy)\b/gi, 'copy')
+
     const isMultiClause =
       !specificChoice &&
-      (/\b(and|adn|nad)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|copy)\b|[;]|(?:\bthen\b|\bafter\s+that\b)/i.test(
-        rawText.trim()
+      (/\b(?:and)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|copy|notepad|calc(?:ulator)?|chrome|edge|paint|code|vscode|youtube|spotify|whatsapp|gmail)\b|[;&]|(?:\bthen\b|\bafter\s+that\b|\bnext\b)|,\s*(?:open|launch|start|play|search|type|write|calc(?:ulator)?|notepad|chrome|paint)/i.test(
+        typoPreCheck
       ))
 
     const isHumanActivityCmd =
       !specificChoice &&
       (isMultiClause ||
-        /\b(type|write|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
-          rawText.trim()
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+          typoPreCheck
         ))
 
     if (isHumanActivityCmd) {
@@ -645,7 +658,7 @@ export default function App() {
             body: JSON.stringify({
               text: normalizedCmd,
               auto_approve: true,
-              timeout_seconds: 30,
+              timeout_seconds: isMultiClause ? 45 : 30,
             }),
           })
         }

@@ -184,7 +184,7 @@ def type_text(text: str, press_enter: bool = True, delay: float = 0.01) -> None:
     falling back to SendInput Unicode events.
     """
     if delay > 0 and len(text) > 0 and set_clipboard_text(text):
-        time.sleep(0.08)
+        time.sleep(0.12)
         press_hotkey("ctrl", "v")
         if press_enter:
             time.sleep(0.35)
@@ -214,11 +214,14 @@ def press_hotkey(*keys: str) -> None:
         return
 
     vk_list = [VK_CODES[k.lower()] if k.lower() in VK_CODES else ord(k.upper()[0]) for k in keys]
+    has_map_vk = hasattr(user32, "MapVirtualKeyW")
 
     # Key down all
     for vk in vk_list:
         inp = INPUT(type=INPUT_KEYBOARD)
         inp.ki.wVk = vk
+        if has_map_vk:
+            inp.ki.wScan = user32.MapVirtualKeyW(vk, 0)
         inp.ki.dwFlags = 0
         user32.SendInput(1, (INPUT * 1)(inp), ctypes.sizeof(INPUT))
         time.sleep(0.02)
@@ -229,6 +232,8 @@ def press_hotkey(*keys: str) -> None:
     for vk in reversed(vk_list):
         inp = INPUT(type=INPUT_KEYBOARD)
         inp.ki.wVk = vk
+        if has_map_vk:
+            inp.ki.wScan = user32.MapVirtualKeyW(vk, 0)
         inp.ki.dwFlags = KEYEVENTF_KEYUP
         user32.SendInput(1, (INPUT * 1)(inp), ctypes.sizeof(INPUT))
         time.sleep(0.02)
@@ -294,6 +299,9 @@ def focus_window_by_title(title_substring: str) -> bool:
     """
     if not user32:
         return False
+
+    if title_substring and title_substring.lower().startswith("app_"):
+        title_substring = title_substring[4:]
 
     def _find_hwnd(needle: str):
         target_hwnd = None

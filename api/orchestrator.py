@@ -412,6 +412,9 @@ class PermissionEvaluator:
         "wait",
     }
 
+    def __init__(self, catalogue: Any = None):
+        self.catalogue = catalogue
+
     def evaluate(self, task_id: str, action_name: str, target: str) -> AuthorizationDecision:
         """
         Evaluate security permission for a specific plan step.
@@ -462,14 +465,25 @@ class PermissionEvaluator:
 
         # 2. Installed Catalogue Check: Apps in catalogue require explicit approval for Milestone 1 launch
         installed = get_installed_apps()
+        target_forms = {clean_target, clean_target_base}
         catalogue_matches = [
             app for app in installed
-            if clean_target in (
+            if target_forms.intersection({
                 app["app_name"].lower(),
                 app["app_id"].lower(),
                 app.get("executable", "").lower(),
-            )
+                *[a.lower() for a in (app.get("aliases") or [])],
+            })
         ]
+
+        if not catalogue_matches and self.catalogue and hasattr(self.catalogue, "resolve"):
+            try:
+                res = self.catalogue.resolve(target, verify_existence=False)
+                if getattr(res, "status", None) == "resolved" and getattr(res, "matched_record", None):
+                    rec = res.matched_record
+                    catalogue_matches = [{"app_name": rec.display_name}]
+            except Exception:
+                pass
 
         if catalogue_matches:
             matched_app = catalogue_matches[0]["app_name"]
@@ -509,11 +523,11 @@ class TaskOrchestrator:
         adapter: Optional[WindowsAutomationAdapter] = None,
         tasks: Optional[Dict[str, Dict[str, Any]]] = None,
     ):
-        # Initialize components
+        import threading
+        # Initialize components (reuse planner's discovered adapter when no override is supplied)
         self.planner = planner or self.__class__.planner
-        self.adapter = adapter or WindowsAutomationAdapter()
+        self.adapter = adapter or getattr(self.planner, "adapter", None) or WindowsAutomationAdapter(auto_discover=True)
         self.__class__.adapter = self.adapter
-
 
         # Initialize SQLite task repository
         self.repo = TaskRepository()
@@ -522,9 +536,11 @@ class TaskOrchestrator:
             self.tasks: Dict[str, Dict[str, Any]] = tasks
         else:
             self.tasks = {t["task_id"]: t for t in self.repo.list_tasks()}
-        self.permission_evaluator = PermissionEvaluator()
+        cat = self.adapter.get_catalogue() if hasattr(self.adapter, "get_catalogue") else None
+        self.permission_evaluator = PermissionEvaluator(catalogue=cat)
         self.resolver = ApplicationResolver()
         self.state_machine = TaskStateMachine()
+        self._gui_lock = threading.RLock()
         # In‑memory register mapping idempotency_key → task_id
         self._idempotency_registry: Dict[str, str] = {}
 
@@ -1445,13 +1461,28 @@ class TaskOrchestrator:
 
         return self.execute_task(task["task_id"], timeout_seconds=timeout_seconds)
 
+    _GUI_INPUT_ACTIONS = {
+        "type_text",
+        "clipboard_copy",
+        "clipboard_paste",
+        "copy_text",
+        "paste_text",
+        "press_hotkey",
+        "click_youtube_result",
+        "play_video",
+        "prompt_ai_chat",
+        "ask_prompt",
+        "capture_ai_response",
+        "compose_email",
+    }
+
     def _execute_parallel_waves(
         self,
         task: Dict[str, Any],
         steps: List[Dict[str, Any]],
         timeout_seconds: float = 30.0,
     ) -> Dict[str, Any]:
-        """Execute independent step waves concurrently while honoring depends_on ordering."""
+        """Execute independent step waves concurrently while honoring depends_on ordering and GUI focus safety."""
         from concurrent.futures import ThreadPoolExecutor
 
         task_id = task["task_id"]
@@ -1462,7 +1493,9 @@ class TaskOrchestrator:
         completed_ids: set = set()
         pending = list(steps)
         context_by_step: Dict[int, Dict[str, Any]] = {}
+        step_results: List[Dict[str, Any]] = []
         last_exec: Optional[ExecutionResult] = None
+        existing_auth = task.get("authorization")
 
         def _run_one(step_data: Dict[str, Any]):
             step_id = step_data.get("step_id", 1)
@@ -1475,12 +1508,15 @@ class TaskOrchestrator:
             merged_params.update(step_data.get("parameters") or {})
             step_data["parameters"] = merged_params
 
-            auth = self.permission_evaluator.evaluate(task_id, action_name, target)
-            if auth.permission_status == "requires_approval":
-                auth.permission_status = "granted"
-                auth.approval_reference = f"user_auto_wave_{uuid4().hex[:6]}"
-            if auth.permission_status == "denied":
-                return step_id, auth, None, f"Permission denied for '{action_name}' on '{target}'."
+            if existing_auth and existing_auth.get("permission_status") == "granted":
+                auth = AuthorizationDecision.from_dict(existing_auth)
+            else:
+                auth = self.permission_evaluator.evaluate(task_id, action_name, target)
+                if auth.permission_status == "requires_approval":
+                    auth.permission_status = "granted"
+                    auth.approval_reference = f"user_auto_wave_{uuid4().hex[:6]}"
+                if auth.permission_status == "denied":
+                    return step_id, auth, None, f"Permission denied for '{action_name}' on '{target}'."
 
             plan_step = PlanStep(
                 step_id=step_id,
@@ -1490,12 +1526,21 @@ class TaskOrchestrator:
                 expected_outcome=step_data.get("expected_outcome", ""),
                 parameters=merged_params,
             )
-            exec_res = self.adapter.execute_plan_step(
-                step=plan_step,
-                task_id=task_id,
-                authorization=auth,
-                timeout_seconds=timeout_seconds,
-            )
+            if action_name in self._GUI_INPUT_ACTIONS:
+                with self._gui_lock:
+                    exec_res = self.adapter.execute_plan_step(
+                        step=plan_step,
+                        task_id=task_id,
+                        authorization=auth,
+                        timeout_seconds=timeout_seconds,
+                    )
+            else:
+                exec_res = self.adapter.execute_plan_step(
+                    step=plan_step,
+                    task_id=task_id,
+                    authorization=auth,
+                    timeout_seconds=timeout_seconds,
+                )
             return step_id, auth, exec_res, None
 
         while pending:
@@ -1504,8 +1549,17 @@ class TaskOrchestrator:
                 ready = [pending[0]]
             pending = [s for s in pending if s not in ready]
 
-            with ThreadPoolExecutor(max_workers=min(4, len(ready))) as pool:
-                results = list(pool.map(_run_one, ready))
+            # Launch non-GUI-input steps first in the wave, then GUI-input steps under lock so browsers don't steal focus mid-typing
+            non_gui = [s for s in ready if s.get("action") not in self._GUI_INPUT_ACTIONS]
+            gui_only = [s for s in ready if s.get("action") in self._GUI_INPUT_ACTIONS]
+
+            results = []
+            if non_gui:
+                with ThreadPoolExecutor(max_workers=min(4, len(non_gui))) as pool:
+                    results.extend(list(pool.map(_run_one, non_gui)))
+            if gui_only:
+                for g_step in gui_only:
+                    results.append(_run_one(g_step))
 
             for step_id, auth, exec_res, err in results:
                 task["authorization"] = auth.to_dict()
@@ -1520,6 +1574,7 @@ class TaskOrchestrator:
 
                 completed_ids.add(step_id)
                 last_exec = exec_res
+                step_results.append(exec_res.to_dict())
                 if exec_res.verification and isinstance(exec_res.verification.details, dict):
                     det = dict(exec_res.verification.details)
                     cap = det.get("captured_text") or det.get("copied_text")
@@ -1528,6 +1583,7 @@ class TaskOrchestrator:
                     context_by_step[step_id] = det
 
         task["current_step_index"] = len(steps) - 1
+        task["step_results"] = step_results
         if last_exec:
             task["result"] = last_exec.to_dict()
             task["verification"] = last_exec.verification.to_dict() if last_exec.verification else None
