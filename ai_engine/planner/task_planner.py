@@ -566,12 +566,9 @@ class TaskPlanner:
 
         # 6. Create the application launch plan.
         app_name = record.display_name
-        if record.app_id in ("app_google_chrome", "app_spotify"):
-            step_target = record.app_id
-        elif app_name.lower() in ("notepad", "calculator", "paint"):
-            step_target = app_name
-        else:
-            step_target = record.app_id
+        # Use the catalogue's stable identifier for every application.
+        # WindowsAutomationAdapter resolves app_id values through the catalogue.
+        step_target = record.app_id
 
         step = PlanStep(
             step_id=1,
@@ -926,7 +923,8 @@ class TaskPlanner:
             return None
 
         app_name = record.display_name
-        step_target = app_name if app_name.lower() in ("notepad", "calculator", "paint") else record.app_id
+        # Keep application targets consistent with the adapter's catalogue contract.
+        step_target = record.app_id
 
         steps = [
             PlanStep(
