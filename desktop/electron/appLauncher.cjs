@@ -618,7 +618,7 @@ function resolveYouTubeTopVideoUrl(query, fallbackUrl) {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
           'Accept-Language': 'en-US,en;q=0.9',
         },
-        timeout: 3500,
+        timeout: 6000,
       },
       (res) => {
         if (res.statusCode !== 200) {

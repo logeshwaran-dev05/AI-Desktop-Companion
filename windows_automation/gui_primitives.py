@@ -134,7 +134,7 @@ VK_CODES = {
     "alt": 0x12,
     "shift": 0x10,
     **{f"f{i}": 0x6F + i for i in range(1, 13)},
-    **{chr(c): c for c in range(ord("a"), ord("z") + 1)},
+    **{chr(c).lower(): c for c in range(ord("A"), ord("Z") + 1)},
     **{str(d): ord("0") + d for d in range(10)},
 }
 

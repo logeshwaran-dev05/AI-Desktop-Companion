@@ -186,20 +186,9 @@ class WindowsAutomationExecutor:
             if search_url and query:
                 final_url = f"{search_url}{urllib.parse.quote_plus(query)}"
                 if target_norm in ("youtube", "yt") and not (request.parameters or {}).get("search_only"):
-                    try:
-                        import re as _re
-                        import urllib.request as _req
-                        yt_req = _req.Request(
-                            final_url,
-                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-                        )
-                        with _req.urlopen(yt_req, timeout=3.0) as resp:
-                            html = resp.read(300000).decode("utf-8", errors="ignore")
-                            m = _re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
-                            if m:
-                                final_url = f"https://www.youtube.com/watch?v={m.group(1)}"
-                    except Exception:
-                        pass
+                    watch_url = self._resolve_youtube_watch_url(query, ordinal_1based=1)
+                    if watch_url:
+                        final_url = watch_url
             elif web_url:
                 final_url = web_url
                 if target_norm in ("gmail", "mail", "google mail"):
@@ -452,25 +441,7 @@ class WindowsAutomationExecutor:
 
             idx_1based = max(1, int(ordinal))
             yt_query = params.get("search_query") or params.get("query") or ""
-            resolved_watch_url = None
-            if yt_query:
-                # Dynamically resolve the exact N-th videoId from YouTube instead of relying on screen pixels
-                try:
-                    import re as _re
-                    import urllib.parse as _parse
-                    import urllib.request as _req
-                    yt_search_url = f"https://www.youtube.com/results?search_query={_parse.quote_plus(yt_query)}"
-                    yt_req = _req.Request(yt_search_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-                    with _req.urlopen(yt_req, timeout=3.0) as resp:
-                        html = resp.read(350000).decode("utf-8", errors="ignore")
-                        seen_ids = []
-                        for vid in _re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html):
-                            if vid not in seen_ids:
-                                seen_ids.append(vid)
-                        if len(seen_ids) >= idx_1based:
-                            resolved_watch_url = f"https://www.youtube.com/watch?v={seen_ids[idx_1based - 1]}"
-                except Exception:
-                    resolved_watch_url = None
+            resolved_watch_url = self._resolve_youtube_watch_url(yt_query, ordinal_1based=idx_1based) if yt_query else None
 
             if resolved_watch_url:
                 self._open_url(resolved_watch_url, profile_dir=params.get("profile_dir"), profile_name=params.get("profile_name"))
@@ -1141,3 +1112,38 @@ class WindowsAutomationExecutor:
                     webbrowser.open(url)
             except Exception:
                 pass
+
+    def _resolve_youtube_watch_url(self, query: str, ordinal_1based: int = 1) -> Optional[str]:
+        """Stream YouTube search HTML cleanly past initial bundle payloads to resolve the N-th playable videoId."""
+        if not query:
+            return None
+        try:
+            import re as _re
+            import urllib.parse as _parse
+            import urllib.request as _req
+
+            search_url = f"https://www.youtube.com/results?search_query={_parse.quote_plus(query)}"
+            req = _req.Request(
+                search_url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept-Language": "en-US,en;q=0.9"},
+            )
+            seen_ids: List[str] = []
+            buf = ""
+            bytes_read = 0
+            max_bytes = 2_000_000
+            with _req.urlopen(req, timeout=6.0) as resp:
+                while bytes_read < max_bytes:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    bytes_read += len(chunk)
+                    buf += chunk.decode("utf-8", errors="ignore")
+                    for vid in _re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', buf):
+                        if vid not in seen_ids:
+                            seen_ids.append(vid)
+                    if len(seen_ids) >= ordinal_1based:
+                        return f"https://www.youtube.com/watch?v={seen_ids[ordinal_1based - 1]}"
+                    buf = buf[-64:]
+        except Exception:
+            pass
+        return None

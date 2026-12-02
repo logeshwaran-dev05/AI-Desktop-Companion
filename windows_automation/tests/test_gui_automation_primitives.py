@@ -295,6 +295,43 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
             mock_focus.assert_called_once_with("YouTube")
             mock_click.assert_called_once_with(ordinal_index=1, target="YouTube")
 
+    def test_vk_codes_letters_use_uppercase_win32_virtual_keys(self):
+        from windows_automation.gui_primitives import VK_CODES
+        self.assertEqual(VK_CODES["a"], 0x41)
+        self.assertEqual(VK_CODES["c"], 0x43)
+        self.assertEqual(VK_CODES["v"], 0x56)
+        self.assertEqual(VK_CODES["x"], 0x58)
+        self.assertEqual(VK_CODES["z"], 0x5A)
+
+    def test_youtube_watch_url_resolver_reads_past_350kb(self):
+        # YouTube initial HTML often places videoId past byte 900,000; ensure streaming resolver finds it
+        pad = b" " * 920_000
+        payload = pad + b'{"videoId":"W0DM5lcj6mw"}'
+
+        class FakeResp:
+            def __init__(self, data: bytes):
+                self._data = data
+                self._pos = 0
+
+            def read(self, n: int = -1) -> bytes:
+                if self._pos >= len(self._data):
+                    return b""
+                if n is None or n < 0:
+                    n = len(self._data) - self._pos
+                out = self._data[self._pos:self._pos + n]
+                self._pos += len(out)
+                return out
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with patch("urllib.request.urlopen", return_value=FakeResp(payload)):
+            url = self.executor._resolve_youtube_watch_url("believer", ordinal_1based=1)
+            self.assertEqual(url, "https://www.youtube.com/watch?v=W0DM5lcj6mw")
+
 
 if __name__ == "__main__":
     unittest.main()
