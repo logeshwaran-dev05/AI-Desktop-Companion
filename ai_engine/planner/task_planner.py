@@ -13,6 +13,7 @@ from ai_engine.schemas.command_schema import (
 
 from windows_automation.adapter import WindowsAutomationAdapter
 from windows_automation.catalogue import ApplicationRecord
+from ai_engine.nlp.duration_extractor import extract_duration
 
 
 ResolutionStatus = Literal[
@@ -473,6 +474,50 @@ class TaskPlanner:
     # ---------------------------------------------------------
 
     def process_command(
+        self,
+        request: CommandRequest,
+    ) -> PlannerResponse:
+        """Extract an optional duration and enrich the generated plan.
+
+        Duration is represented as plan metadata. The execution layer is
+        responsible for scheduling the timer and stopping media safely.
+        """
+        original_text = (request.text or "").strip()
+        duration_seconds = extract_duration(original_text)
+        cleaned_text = original_text
+
+        if duration_seconds is not None:
+            duration_pattern = re.compile(
+                r"\s+for\s+\d+\s*"
+                r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)"
+                r"(?:\s+\d+\s*"
+                r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?))*"
+                r"\s*[?.!]*$",
+                re.IGNORECASE,
+            )
+            cleaned_text = duration_pattern.sub("", cleaned_text).strip()
+
+        cleaned_request = CommandRequest(
+            text=cleaned_text,
+            input_type=request.input_type,
+            language=request.language,
+        )
+        response = self._process_command(cleaned_request)
+
+        if duration_seconds is not None:
+            # CommandEntities includes this optional field in the updated schema.
+            response.entities.duration_seconds = duration_seconds
+            response.entities.parameters["duration_seconds"] = duration_seconds
+
+            if response.steps:
+                response.steps[-1].parameters["duration_seconds"] = duration_seconds
+                response.steps[-1].parameters["duration_behavior"] = (
+                    "stop_media_playback"
+                )
+
+        return response
+
+    def _process_command(
         self,
         request: CommandRequest,
     ) -> PlannerResponse:
