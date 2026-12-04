@@ -3,6 +3,7 @@ import re
 from typing import Any, TypeAlias
 
 from windows_automation.adapter import WindowsAutomationAdapter
+from .duration_extractor import extract_duration
 
 
 EntityValue: TypeAlias = str | int | None
@@ -394,7 +395,7 @@ class EntityExtractor:
     ) -> EntityDictionary:
         """
         Extract application, profile, ordinal, prompt, search query,
-        URL, file path and action information from a user command.
+        URL, file path, duration and action information from a user command.
         """
 
         if not text or not text.strip():
@@ -410,6 +411,7 @@ class EntityExtractor:
                 "profile_directory": None,
                 "url": None,
                 "file_path": None,
+                "duration_seconds": None,
                 "parameters": {},
                 "status": "empty_input",
             }
@@ -434,6 +436,7 @@ class EntityExtractor:
             "profile_directory": None,
             "url": None,
             "file_path": None,
+            "duration_seconds": None,
             "parameters": {},
             "status": "success",
         }
@@ -486,7 +489,10 @@ class EntityExtractor:
         entities["url"] = self._extract_url(text)
         entities["file_path"] = self._extract_file_path(text)
 
-        # 7. Determine action from the supplied intent.
+        # 7. Extract duration dynamically in seconds.
+        entities["duration_seconds"] = extract_duration(text)
+
+        # 8. Determine action from the supplied intent.
         if intent == "open_application":
             entities["action"] = "launch"
 
@@ -498,7 +504,7 @@ class EntityExtractor:
             entities["action"] = "maximize"
             entities["target"] = "window"
 
-        # 8. Collect extracted values into parameters.
+        # 9. Collect extracted values into parameters.
         parameters: dict[str, Any] = {}
 
         for key in (
@@ -509,6 +515,7 @@ class EntityExtractor:
             "profile_directory",
             "url",
             "file_path",
+            "duration_seconds",
         ):
             value = entities.get(key)
 
