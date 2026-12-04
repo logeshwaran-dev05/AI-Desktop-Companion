@@ -728,6 +728,49 @@ class TaskPlanner:
             )
 
         if status == "unsupported" or record is None:
+            t_low = target.lower().strip()
+            if t_low in ("yt shorts", "youtube shorts", "shorts"):
+                return self._response(
+                    intent="navigate_url",
+                    status="plan_ready",
+                    message="Open YouTube Shorts ready.",
+                    application="YouTube Shorts",
+                    parameters={"url": "https://www.youtube.com/shorts"},
+                    steps=[
+                        PlanStep(
+                            step_id=1,
+                            action="navigate_url",
+                            target="https://www.youtube.com/shorts",
+                            depends_on=[],
+                            expected_outcome="Open YouTube Shorts in browser.",
+                            parameters={"url": "https://www.youtube.com/shorts"},
+                        )
+                    ],
+                )
+            from ai_engine.catalogue import get_installed_apps
+            for app_meta in get_installed_apps():
+                candidates = [
+                    app_meta.get("app_name", "").lower(),
+                    app_meta.get("app_id", "").lower(),
+                    *[a.lower() for a in (app_meta.get("aliases") or [])],
+                ]
+                if t_low in candidates and (app_meta.get("web_url") or app_meta.get("fallback_url")):
+                    return self._response(
+                        intent="open_website",
+                        status="plan_ready",
+                        message=f"Open {app_meta['app_name']} ready.",
+                        application=app_meta["app_name"],
+                        steps=[
+                            PlanStep(
+                                step_id=1,
+                                action="open_website",
+                                target=app_meta["app_id"],
+                                depends_on=[],
+                                expected_outcome=f"Open {app_meta['app_name']} in browser.",
+                                parameters={},
+                            )
+                        ],
+                    )
             return self._response(
                 intent="open_application",
                 status="unsupported",
@@ -1440,6 +1483,65 @@ class TaskPlanner:
             if play_only:
                 query = play_only.group(1).strip().rstrip("?.!,")
                 if query:
+                    q_low = query.lower().strip()
+                    if q_low in ("yt shorts", "youtube shorts", "shorts"):
+                        return self._response(
+                            intent="navigate_url",
+                            status="plan_ready",
+                            message="Play YouTube Shorts ready.",
+                            application="YouTube Shorts",
+                            parameters={"url": "https://www.youtube.com/shorts"},
+                            steps=[
+                                PlanStep(
+                                    step_id=1,
+                                    action="navigate_url",
+                                    target="https://www.youtube.com/shorts",
+                                    depends_on=[],
+                                    expected_outcome="Open and play YouTube Shorts.",
+                                    parameters={"url": "https://www.youtube.com/shorts"},
+                                )
+                            ],
+                        )
+                    if q_low in ("youtube", "yt"):
+                        return self._response(
+                            intent="open_website",
+                            status="plan_ready",
+                            message="Play YouTube ready.",
+                            application="YouTube",
+                            steps=[
+                                PlanStep(
+                                    step_id=1,
+                                    action="open_website",
+                                    target="youtube",
+                                    depends_on=[],
+                                    expected_outcome="Open and play YouTube.",
+                                    parameters={},
+                                )
+                            ],
+                        )
+                    from ai_engine.catalogue import get_installed_apps
+                    for app_meta in get_installed_apps():
+                        if app_meta.get("type") == "web" and q_low in [
+                            app_meta.get("app_name", "").lower(),
+                            app_meta.get("app_id", "").lower(),
+                            *[a.lower() for a in (app_meta.get("aliases") or [])],
+                        ]:
+                            return self._response(
+                                intent="open_website",
+                                status="plan_ready",
+                                message=f"Open {app_meta['app_name']} ready.",
+                                application=app_meta["app_name"],
+                                steps=[
+                                    PlanStep(
+                                        step_id=1,
+                                        action="open_website",
+                                        target=app_meta["app_id"],
+                                        depends_on=[],
+                                        expected_outcome=f"Open {app_meta['app_name']}.",
+                                        parameters={},
+                                    )
+                                ],
+                            )
                     return self._response(
                         intent="search_web_app",
                         status="plan_ready",

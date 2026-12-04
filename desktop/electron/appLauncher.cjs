@@ -674,7 +674,12 @@ async function launchApp(appId, options = {}) {
       : appEntry.webUrl;
 
     if (appEntry.id === 'youtube' && options.query) {
-      if (options.actionType === 'search') {
+      const qLow = String(options.query).toLowerCase().trim();
+      if (qLow === 'yt shorts' || qLow === 'youtube shorts' || qLow === 'shorts') {
+        targetUrl = 'https://www.youtube.com/shorts';
+      } else if (qLow === 'youtube' || qLow === 'yt') {
+        targetUrl = appEntry.webUrl;
+      } else if (options.actionType === 'search') {
         targetUrl = `${appEntry.searchUrl}${encodeURIComponent(options.query)}`;
       } else {
         targetUrl = await resolveYouTubeTopVideoUrl(options.query, targetUrl);

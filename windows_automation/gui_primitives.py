@@ -14,7 +14,7 @@ Zero third-party pip dependencies required; works natively on Windows 10 and 11.
 import time
 import ctypes
 from ctypes import wintypes
-from typing import Optional, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Win32 Constants
 INPUT_KEYBOARD = 1
@@ -125,6 +125,10 @@ VK_CODES = {
     "right": 0x27,
     "capslock": 0x14,
     "printscreen": 0x2C,
+    "media_next": 0xB0,
+    "media_prev": 0xB1,
+    "media_stop": 0xB2,
+    "media_play_pause": 0xB3,
     "win": 0x5B,
     "lwin": 0x5B,
     "windows": 0x5B,
@@ -475,4 +479,61 @@ def click_youtube_result(ordinal_index: int = 1, target: Optional[str] = None) -
 
     mouse_click(click_x, click_y)
     return True
+
+
+def get_foreground_window_title() -> str:
+    """Return the title of the currently focused Win32 foreground window."""
+    if not user32:
+        return ""
+    try:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value
+    except Exception:
+        return ""
+
+
+def close_or_stop_media_window(target_hint: str = "YouTube") -> Dict[str, Any]:
+    """
+    Safely stop media playback when a duration timer expires.
+    Emits system VK_MEDIA_STOP and closes the active browser tab only if
+    the focused window matches the target media hint.
+    """
+    result: Dict[str, Any] = {
+        "media_stop_sent": False,
+        "tab_closed": False,
+        "focused_title": "",
+    }
+    if not user32:
+        return result
+
+    try:
+        press_vk_key(VK_CODES["media_stop"])
+        result["media_stop_sent"] = True
+    except Exception:
+        pass
+
+    needles = [n.strip().lower() for n in (target_hint, "shorts", "youtube") if n and n.strip()]
+    focused = False
+    for needle in needles:
+        if focus_window_by_title(needle):
+            focused = True
+            break
+
+    if focused:
+        time.sleep(0.1)
+        fg_title = get_foreground_window_title()
+        result["focused_title"] = fg_title
+        fg_low = fg_title.lower()
+        if any(n in fg_low for n in needles if n):
+            press_hotkey("ctrl", "w")
+            result["tab_closed"] = True
+
+    return result
 

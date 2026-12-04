@@ -642,7 +642,7 @@ export default function App() {
     const isHumanActivityCmd =
       !specificChoice &&
       (isMultiClause ||
-        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|\bfor\s+\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
           typoPreCheck
         ))
 
@@ -678,10 +678,12 @@ export default function App() {
               data.result?.verification?.details?.captured_text ||
               data.result?.verification?.details?.copied_text ||
               ''
+            const durSecs = data.result?.verification?.details?.duration_seconds
+            const timerNote = durSecs ? `\n⏱️ Auto-stop timer active for ${durSecs}s.` : ''
             const replyMsg =
-              data.clarification_question ||
+              (data.clarification_question ||
               data.message ||
-              `Completed ${data.steps?.length || 1}-step workflow.`
+              `Completed ${data.steps?.length || 1}-step workflow.`) + timerNote
             taskResult = {
               success: true,
               verified: true,

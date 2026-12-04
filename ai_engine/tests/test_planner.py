@@ -729,6 +729,25 @@ class TestTaskPlanner(unittest.TestCase):
         self.assertEqual(len(shorthand.steps), 2)
         self.assertEqual([s.depends_on for s in shorthand.steps], [[], []])
 
+    def test_play_youtube_and_yt_shorts_with_duration(self):
+        yt = self.planner.process_command(CommandRequest(text="play youtube for 10 min"))
+        self.assertEqual(yt.status, "plan_ready")
+        self.assertEqual(yt.steps[0].action, "open_website")
+        self.assertEqual(yt.steps[0].target, "youtube")
+        self.assertEqual(yt.steps[0].parameters.get("duration_seconds"), 600)
+        self.assertEqual(yt.steps[0].parameters.get("duration_behavior"), "stop_media_playback")
+
+        shorts = self.planner.process_command(CommandRequest(text="play yt shorts for 10 min"))
+        self.assertEqual(shorts.status, "plan_ready")
+        self.assertEqual(shorts.steps[0].action, "navigate_url")
+        self.assertEqual(shorts.steps[0].target, "https://www.youtube.com/shorts")
+        self.assertEqual(shorts.steps[0].parameters.get("duration_seconds"), 600)
+
+        open_yt = self.planner.process_command(CommandRequest(text="open youtube for 10 minutes"))
+        self.assertEqual(open_yt.status, "plan_ready")
+        self.assertEqual(open_yt.steps[0].action, "open_website")
+        self.assertEqual(open_yt.steps[0].parameters.get("duration_seconds"), 600)
+
 
 if __name__ == "__main__":
     unittest.main()

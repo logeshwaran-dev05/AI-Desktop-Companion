@@ -19,8 +19,9 @@ Executes allowlisted desktop actions with:
 import os
 import sys
 import subprocess
+import threading
 import time
-from typing import Dict, Any, Optional, Callable
+from typing import Dict, Any, Optional, Callable, List
 from windows_automation.schemas import (
     ActionRequest,
     ExecutionResult,
@@ -62,6 +63,10 @@ class WindowsAutomationExecutor:
         self._idempotency_cache: Dict[str, ExecutionResult] = {}
         # Cancellation requested set: action_id
         self._cancelled_actions: set = set()
+        # Duration timer registry: timer_id -> threading.Timer + metadata
+        self._active_timers: Dict[str, threading.Timer] = {}
+        self._timer_metadata: Dict[str, Dict[str, Any]] = {}
+        self._timer_lock = threading.Lock()
 
     def execute(self, request: ActionRequest) -> ExecutionResult:
         """
@@ -184,11 +189,17 @@ class WindowsAutomationExecutor:
             import urllib.parse
             gmail_prefilled = False
             if search_url and query:
-                final_url = f"{search_url}{urllib.parse.quote_plus(query)}"
-                if target_norm in ("youtube", "yt") and not (request.parameters or {}).get("search_only"):
-                    watch_url = self._resolve_youtube_watch_url(query, ordinal_1based=1)
-                    if watch_url:
-                        final_url = watch_url
+                q_lower = query.lower().strip()
+                if target_norm in ("youtube", "yt") and q_lower in ("yt shorts", "youtube shorts", "shorts"):
+                    final_url = "https://www.youtube.com/shorts"
+                elif target_norm in ("youtube", "yt") and q_lower in ("youtube", "yt"):
+                    final_url = web_url or "https://www.youtube.com"
+                else:
+                    final_url = f"{search_url}{urllib.parse.quote_plus(query)}"
+                    if target_norm in ("youtube", "yt") and not (request.parameters or {}).get("search_only"):
+                        watch_url = self._resolve_youtube_watch_url(query, ordinal_1based=1)
+                        if watch_url:
+                            final_url = watch_url
             elif web_url:
                 final_url = web_url
                 if target_norm in ("gmail", "mail", "google mail"):
@@ -212,6 +223,8 @@ class WindowsAutomationExecutor:
                 final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(request.target)}"
 
             self._open_url(final_url, profile_dir=profile_dir, profile_name=profile_name)
+            timer_hint = "Shorts" if "/shorts" in final_url.lower() else (request.target or "YouTube")
+            timer_info = self._schedule_duration_stop(request, target_hint=timer_hint, url=final_url)
             evidence = VerificationEvidence(
                 verified=True,
                 method="web_search_invocation",
@@ -223,6 +236,7 @@ class WindowsAutomationExecutor:
                     **({"search_query": query} if query else {}),
                     "type": "web_search",
                     **({"gmail_compose_prefilled": True} if gmail_prefilled else {}),
+                    **(timer_info or {}),
                 },
             )
             diag.launch_method = "web_search"
@@ -252,11 +266,14 @@ class WindowsAutomationExecutor:
             profile_dir = (request.parameters or {}).get("profile_dir")
             profile_name = (request.parameters or {}).get("profile_name")
             self._open_url(url, profile_dir=profile_dir, profile_name=profile_name)
+            url_lower = url.lower()
+            nav_hint = "Shorts" if "/shorts" in url_lower else ("YouTube" if "youtube.com" in url_lower else request.target)
+            timer_info = self._schedule_duration_stop(request, target_hint=nav_hint, url=url)
             evidence = VerificationEvidence(
                 verified=True,
                 method="url_navigation",
                 verification_status="verified",
-                details={"url": url, "profile_dir": profile_dir},
+                details={"url": url, "profile_dir": profile_dir, **(timer_info or {})},
             )
             diag.launch_method = "url_navigation"
             return ExecutionResult(
@@ -462,11 +479,21 @@ class WindowsAutomationExecutor:
                     click_youtube_result(ordinal_index=idx_1based)
                 method_used = "click_youtube_result"
 
+            timer_info = self._schedule_duration_stop(
+                request,
+                target_hint=target_win or "YouTube",
+                url=resolved_watch_url,
+            )
             evidence = VerificationEvidence(
                 verified=True,
                 method=method_used,
                 verification_status="verified",
-                details={"ordinal_index": idx_1based, "target": target_win, **({"url": resolved_watch_url} if resolved_watch_url else {})},
+                details={
+                    "ordinal_index": idx_1based,
+                    "target": target_win,
+                    **({"url": resolved_watch_url} if resolved_watch_url else {}),
+                    **(timer_info or {}),
+                },
             )
             return ExecutionResult(
                 action_id=request.action_id,
@@ -965,6 +992,9 @@ class WindowsAutomationExecutor:
             "proc": proc,
             "window_pid": window_pid,
         }
+        timer_info = self._schedule_duration_stop(request, target_hint=request.target, proc=proc)
+        if timer_info and isinstance(evidence.details, dict):
+            evidence.details.update(timer_info)
 
         audit_record = self.audit_logger.log_event(
             event_type="action_completed_verified",
@@ -1003,9 +1033,11 @@ class WindowsAutomationExecutor:
     def cancel(self, action_id: str) -> bool:
         """
         Request cancellation of an action.
-        Terminates the process if running and confirms it has actually stopped.
+        Terminates the process if running, cancels any active duration timer,
+        and confirms it has actually stopped.
         """
         self._cancelled_actions.add(action_id)
+        self.cancel_duration_timer(action_id)
         entry = self._active_processes.pop(action_id, None)
         if entry:
             proc = entry.get("proc") if isinstance(entry, dict) else entry
@@ -1147,3 +1179,120 @@ class WindowsAutomationExecutor:
         except Exception:
             pass
         return None
+
+    def _schedule_duration_stop(
+        self,
+        request: ActionRequest,
+        target_hint: str,
+        url: Optional[str] = None,
+        proc: Optional[Any] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Schedule non-blocking automatic playback/app stop after `duration_seconds`."""
+        params = request.parameters or {}
+        raw_dur = params.get("duration_seconds")
+        if raw_dur is None:
+            return None
+        try:
+            duration_seconds = float(raw_dur)
+        except (TypeError, ValueError):
+            return None
+        if duration_seconds <= 0:
+            return None
+
+        behavior = str(params.get("duration_behavior") or "stop_media_playback")
+        timer_key = request.task_id or request.action_id
+        expires_at = time.time() + duration_seconds
+
+        def _on_timeout() -> None:
+            with self._timer_lock:
+                self._active_timers.pop(timer_key, None)
+                meta = self._timer_metadata.get(timer_key)
+                if meta:
+                    meta["status"] = "expired"
+                    meta["completed_at"] = current_iso_timestamp()
+            try:
+                if proc is not None:
+                    self._terminate_process(proc)
+                    stop_details: Dict[str, Any] = {"process_terminated": True}
+                else:
+                    from windows_automation.gui_primitives import close_or_stop_media_window
+                    stop_details = close_or_stop_media_window(target_hint=target_hint)
+            except Exception as exc:
+                stop_details = {"error": str(exc)}
+            self.audit_logger.log_event(
+                event_type="duration_timer_expired",
+                action_id=request.action_id,
+                task_id=request.task_id,
+                summary=f"Duration ({duration_seconds}s) ended for '{target_hint}'; executed {behavior}.",
+                details={"timer_id": timer_key, "duration_seconds": duration_seconds, **stop_details},
+            )
+
+        with self._timer_lock:
+            existing = self._active_timers.pop(timer_key, None)
+            if existing is not None:
+                existing.cancel()
+            timer = threading.Timer(duration_seconds, _on_timeout)
+            timer.daemon = True
+            self._active_timers[timer_key] = timer
+            meta = {
+                "timer_id": timer_key,
+                "action_id": request.action_id,
+                "task_id": request.task_id,
+                "target": target_hint,
+                "url": url,
+                "duration_seconds": int(duration_seconds) if duration_seconds.is_integer() else duration_seconds,
+                "duration_behavior": behavior,
+                "scheduled_at": current_iso_timestamp(),
+                "expires_at_epoch": expires_at,
+                "status": "scheduled",
+            }
+            self._timer_metadata[timer_key] = meta
+            timer.start()
+
+        self.audit_logger.log_event(
+            event_type="duration_timer_scheduled",
+            action_id=request.action_id,
+            task_id=request.task_id,
+            summary=f"Scheduled automatic stop after {duration_seconds}s for '{target_hint}'.",
+            details=dict(meta),
+        )
+        return {
+            "timer_id": timer_key,
+            "duration_seconds": meta["duration_seconds"],
+            "duration_behavior": behavior,
+            "expires_at_epoch": expires_at,
+            "auto_stop_scheduled": True,
+        }
+
+    def cancel_duration_timer(self, timer_or_action_id: str) -> bool:
+        """Cancel an active duration timer by task_id, timer_id, or action_id."""
+        cancelled = False
+        with self._timer_lock:
+            keys = [
+                k for k, m in self._timer_metadata.items()
+                if k == timer_or_action_id or m.get("action_id") == timer_or_action_id or m.get("task_id") == timer_or_action_id
+            ]
+            for k in keys:
+                t = self._active_timers.pop(k, None)
+                if t is not None:
+                    t.cancel()
+                    cancelled = True
+                if k in self._timer_metadata:
+                    self._timer_metadata[k]["status"] = "cancelled"
+        if cancelled:
+            self.audit_logger.log_event(
+                event_type="duration_timer_cancelled",
+                action_id=timer_or_action_id,
+                task_id=timer_or_action_id,
+                summary=f"Cancelled active duration timer '{timer_or_action_id}'.",
+            )
+        return cancelled
+
+    def get_active_timers(self) -> List[Dict[str, Any]]:
+        """Return metadata for currently scheduled active duration timers."""
+        with self._timer_lock:
+            return [
+                dict(meta)
+                for key, meta in self._timer_metadata.items()
+                if key in self._active_timers and meta.get("status") == "scheduled"
+            ]

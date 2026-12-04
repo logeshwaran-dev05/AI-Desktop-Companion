@@ -332,6 +332,46 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
             url = self.executor._resolve_youtube_watch_url("believer", ordinal_1based=1)
             self.assertEqual(url, "https://www.youtube.com/watch?v=W0DM5lcj6mw")
 
+    def test_vk_codes_media_keys(self):
+        from windows_automation.gui_primitives import VK_CODES
+        self.assertEqual(VK_CODES["media_stop"], 0xB2)
+        self.assertEqual(VK_CODES["media_play_pause"], 0xB3)
+
+    def test_yt_shorts_and_youtube_duration_timers_schedule_and_stop(self):
+        import time as _time
+        req_shorts = ActionRequest(
+            action_id="act-shorts-1",
+            task_id="task-shorts-1",
+            action_name="search_web_app",
+            target="youtube",
+            parameters={"query": "yt shorts", "duration_seconds": 0.05, "duration_behavior": "stop_media_playback"},
+        )
+        with patch.object(self.executor, "_open_url") as mock_open, \
+             patch("windows_automation.gui_primitives.close_or_stop_media_window", return_value={"media_stop_sent": True, "tab_closed": True}) as mock_stop:
+            res = self.executor.execute(req_shorts)
+            self.assertEqual(res.status, "completed")
+            mock_open.assert_called_once_with("https://www.youtube.com/shorts", profile_dir=None, profile_name=None)
+            self.assertTrue(res.verification.details.get("auto_stop_scheduled"))
+            self.assertEqual(res.verification.details.get("duration_seconds"), 0.05)
+            _time.sleep(0.18)
+            mock_stop.assert_called_once()
+
+    def test_duration_timer_can_be_cancelled(self):
+        req_yt = ActionRequest(
+            action_id="act-yt-600",
+            task_id="task-yt-600",
+            action_name="search_web_app",
+            target="youtube",
+            parameters={"query": "youtube", "duration_seconds": 600, "duration_behavior": "stop_media_playback"},
+        )
+        with patch.object(self.executor, "_open_url") as mock_open:
+            res = self.executor.execute(req_yt)
+            self.assertEqual(res.status, "completed")
+            mock_open.assert_called_once_with("https://www.youtube.com", profile_dir=None, profile_name=None)
+            self.assertEqual(len(self.executor.get_active_timers()), 1)
+            self.assertTrue(self.executor.cancel_duration_timer("task-yt-600"))
+            self.assertEqual(len(self.executor.get_active_timers()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
