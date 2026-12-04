@@ -208,8 +208,8 @@ We provide a cyber-themed, high-conversion web landing page tailored for laptop 
   *Core responsibilities:* Windows automation, dynamic app discovery, multi-path fallback launcher, system integration, release coordination.
 * **Madhan M (`@aimadhan2007`)** — **Frontend & Companion Animation Lead**  
   *Core responsibilities:* Doraemon 8-frame walk animation, taskbar docking UI, reactive expression states, Mission Control dashboard.
-* **Hariram K S / Ram** — **Senior Backend Orchestrator**  
-  *Core responsibilities:* FastAPI `/tasks` lifecycle, async pipeline execution, capability registry, status synchronization.
+* **Lalith Prabhu** — **Backend Orchestrator Lead**  
+  *Core responsibilities:* FastAPI `/tasks` & `/tasks/timers` lifecycle, duration-timer cancellation/sync, async pipeline execution, status synchronization.
 * **New Backend Engineer** — **Intent Recognition & URL Fallback Engine**  
   *Core responsibilities:* Top-50 web application mapping, search query entity extraction, integration tests.
 * **Booviha M** — **AI Engine & Planning Contributor**  

@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- |
 | **Logeshwaran D** | **Team Lead & Automation Architect** | `windows_automation/`, `desktop/electron/`, `installer/`, `build-installer.ps1` | Universal application discovery, smart multi-path fallback, Win32 process verification, installer `.exe` packaging & laptop distribution |
 | **Madhan M** | **Frontend & Avatar Animation Lead** | `desktop/src/`, `desktop/public/`, `landing-page/` | Doraemon 8-frame walk cycle, taskbar docking UI, reactive expression states, web landing page styling & interactive animations |
-| **Hariram K S (Ram)** | **Senior Backend Orchestrator** | `api/` | FastAPI `/tasks` routes, async task lifecycle state machine, real-time polling/WebSocket sync, execution pipeline |
+| **Lalith Prabhu** | **Backend Orchestrator Lead** | `api/` | FastAPI `/tasks` & `/tasks/timers` routes, async task lifecycle state machine, duration-timer cancellation/sync, execution pipeline |
 | **New Backend Engineer** | **Intent & Application Fallback Engine** | `ai_engine/`, `api/` | Top-50 Web/PWA application mappings, search query parameter extractor, end-to-end integration tests |
 | **Booviha M** | **AI Engine Contributor** | `ai_engine/` | Prompt classification, Faster-Whisper voice transcription, plan step generation |
 
@@ -23,7 +23,7 @@
 
 | Time (IST) | Milestone Goal | Expected Deliverable |
 | :--- | :--- | :--- |
-| **Tonight - 11:00 AM** | **Core Feature Completion** | Madhan finishes taskbar docking; Ram completes orchestrator status pipeline; New Dev finishes app/URL mappings. |
+| **Tonight - 11:00 AM** | **Core Feature Completion** | Madhan finishes taskbar docking & timer HUD; Lalith Prabhu completes orchestrator timer/status endpoints; Booviha finishes duration/intent extraction. |
 | **11:00 AM - 12:30 PM** | **Pull Request Sync & Review** | All feature branches pushed and PRs opened against `main`. Team Lead code review & merge. |
 | **12:30 PM - 02:30 PM** | **End-to-End System Integration** | Connect Voice UI &rarr; Backend Orchestrator &rarr; Smart Fallback Launcher. |
 | **02:30 PM - 04:30 PM** | **Live Real-World Testing** | Run `Launch-Companion.bat` on clean environments; test real Windows app launches + web fallbacks. |
@@ -81,52 +81,50 @@ Each team member has a specific interface contract. Below are the exact instruct
 
 ---
 
-### 👨‍💻 Contract 2: Hariram K S / Ram (Senior Backend Orchestrator)
+### 👨‍💻 Contract 2: Lalith Prabhu (Backend Orchestrator Lead — Replacing Hariram K S)
 
 * **Files Owned:**
-  * `api/main.py` (FastAPI router & lifecycle)
-  * `api/orchestrator.py` (Task execution pipeline)
+  * `api/main.py` (FastAPI router & timer endpoints)
+  * `api/orchestrator.py` (Task & timer execution pipeline)
   * `api/schemas.py` (Request/Response DTOs)
-  * `api/app_catalogue.py` (Backend registry)
+  * `api/tests/test_api_endpoints.py` & `api/tests/test_multistep_orchestration.py`
 * **Setup / Fetch Latest Code:**
   ```powershell
   git remote set-url origin https://github.com/logeshwaran-dev05/AI-Desktop-Companion.git
   git fetch origin
-  git checkout -b feature/backend-orchestrator-integration origin/main
+  git checkout -b feature/backend-timer-orchestration origin/main
   ```
-* **Task Objective:**
-  1. Wire the `/tasks` endpoint in `api/main.py` directly to the `windows_automation` adapter.
-  2. Maintain deterministic status updates:
-     ```json
-     {
-       "task_id": "task_uuid",
-       "status": "PENDING" | "PLANNING" | "EXECUTING" | "VERIFYING" | "COMPLETED" | "FAILED",
-       "target": "YouTube",
-       "execution_mode": "real",
-       "verified": true,
-       "error_message": null
-     }
-     ```
-  3. Ensure that if `windows_automation` reports a web fallback (e.g. opened in Chrome), the task records `status="COMPLETED"`, `verified=true`, and notes `"Executed via Web Fallback"`.
+* **Task Objective (Assigned Active Sprint Work):**
+  1. **Expose Duration Timer APIs (`api/main.py` & `api/schemas.py`):**
+     - `GET /tasks/timers`: return active duration timers from `orchestrator.adapter.executor.get_active_timers()` (or empty list safely when unavailable).
+     - `POST /tasks/{task_id}/cancel-timer`: call `orchestrator.adapter.executor.cancel_duration_timer(task_id)`, update the task record's timer metadata (`timer_status = "cancelled"`), and return confirmation.
+  2. **Wire Timer Lifecycle in `api/orchestrator.py`:**
+     - Inside `cancel_task(task_id)`: also cancel any running duration timer via `self.adapter.executor.cancel_duration_timer(task_id)`.
+     - Propagate `duration_seconds`, `timer_id`, and `expires_at_epoch` from execution verification details into task metadata (`task["timer"]`) cleanly for `/tasks/{task_id}` status polling.
+  3. **Write & Pass Unit Tests:**
+     - Add tests covering `/tasks/timers`, `/tasks/{task_id}/cancel-timer`, and `cancel_task` timer cleanup.
 * **Verification Command:**
   ```powershell
-  python -m unittest api/tests/test_api_endpoints.py
+  python -m unittest discover -s api/tests -p "test_*.py"
   ```
 
-> 📋 **Copy-Paste Prompt for Ram:**
+> 📋 **Copy-Paste Prompt for Lalith Prabhu:**
 > ```text
-> Context: You are working on the AI Desktop Companion backend API (api/main.py, api/orchestrator.py).
+> Context: You have taken over Backend Orchestration (`api/`) for JM Vertex AI Desktop Companion (replacing Hariram K S). The AI engine already extracts `duration_seconds` (PR #18) and `windows_automation/executor.py` already exposes `get_active_timers()` and `cancel_duration_timer(task_id)`.
 > Repo: https://github.com/logeshwaran-dev05/AI-Desktop-Companion
-> 
-> Task:
-> 1. In api/orchestrator.py, connect the task orchestrator to windows_automation.adapter.WindowsAutomationAdapter.
-> 2. When a task request arrives (e.g. target="youtube" or action="open_application"):
->    - Execute the action through the adapter.
->    - Map the result to the response model:
->      status="COMPLETED" if result.status == "completed" or verified is True.
->      status="FAILED" with truthful error_code if execution failed.
-> 3. Verify FastAPI starts without errors:
->    python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+> Branch from latest main: git checkout -b feature/backend-timer-orchestration origin/main
+>
+> Your Task:
+> 1. In `api/orchestrator.py`:
+>    - Store active timer info (`timer_id`, `duration_seconds`, `expires_at_epoch`, `status`) on `task["timer"]` when returned in `exec_result.verification.details`.
+>    - In `cancel_task(task_id)`, also call `self.adapter.executor.cancel_duration_timer(task_id)` (using getattr guard in case a mock adapter is used) so cancelling a task stops any scheduled auto-stop timer.
+>    - Add `list_active_timers()` and `cancel_task_timer(task_id)` helper methods on `TaskOrchestrator`.
+> 2. In `api/main.py` and `api/schemas.py`:
+>    - Expose `GET /tasks/timers` -> returns active duration timers (`{"timers": [...]}`).
+>    - Expose `POST /tasks/{task_id}/cancel-timer` -> cancels the active duration timer for `task_id` cleanly.
+> 3. Add unit tests in `api/tests/test_api_endpoints.py` and `api/tests/test_multistep_orchestration.py`, then run:
+>    python -m unittest discover -s api/tests -p "test_*.py"
+>    Open a PR to `main` when all tests pass.
 > ```
 
 ---
