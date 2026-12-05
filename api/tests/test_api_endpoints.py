@@ -186,6 +186,51 @@ class TestAPIEndpoints(unittest.TestCase):
         assert task_id_res is not None
         self.assertTrue(task_id_res.startswith("task_"))
 
+    def test_list_active_timers_endpoint(self):
+        sample_timers = [
+            {
+                "timer_id": "task_123",
+                "task_id": "task_123",
+                "duration_seconds": 60,
+                "expires_at_epoch": 1700000060.0,
+                "status": "scheduled",
+            }
+        ]
+        self.mock_adapter.executor.get_active_timers.return_value = sample_timers
+
+        res = main_module.list_active_timers()
+        self.assertEqual(res, {"timers": sample_timers})
+        self.mock_adapter.executor.get_active_timers.assert_called_once()
+
+        # Verify FastAPI route ordering does not shadow /tasks/timers with /tasks/{task_id}
+        route_paths = [getattr(r, "path", None) for r in main_module.app.routes]
+        self.assertIn("/tasks/timers", route_paths)
+        self.assertLess(route_paths.index("/tasks/timers"), route_paths.index("/tasks/{task_id}"))
+
+    def test_cancel_task_timer_endpoint(self):
+        created = main_module.create_task(TaskCreate(title="Timed Task", command="Open Notepad"))
+        task_id = created["task_id"]
+
+        self.mock_adapter.executor.cancel_duration_timer.return_value = True
+        res = main_module.cancel_task_timer(task_id)
+        self.assertEqual(res["task_id"], task_id)
+        self.assertTrue(res["cancelled"])
+        self.assertEqual(res["status"], "cancelled")
+        self.mock_adapter.executor.cancel_duration_timer.assert_called_once_with(task_id)
+
+        self.mock_adapter.executor.cancel_duration_timer.return_value = False
+        with self.assertRaises(HTTPException) as ctx:
+            main_module.cancel_task_timer("nonexistent_task")
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_cancel_task_cleans_up_duration_timer(self):
+        created = main_module.create_task(TaskCreate(title="Timed Cancel", command="Open Notepad"))
+        task_id = created["task_id"]
+
+        cancelled_res = main_module.cancel_task(task_id)
+        self.assertEqual(cancelled_res["status"], "cancelled")
+        self.mock_adapter.executor.cancel_duration_timer.assert_called_once_with(task_id)
+
 
 if __name__ == "__main__":
     unittest.main()

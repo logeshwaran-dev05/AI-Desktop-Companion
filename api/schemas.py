@@ -175,6 +175,7 @@ class TaskResultResponse(BaseModel):
     requires_clarification: Optional[bool] = None
     clarification_question: Optional[str] = None
     steps: Optional[List[Dict[str, Any]]] = None
+    timer: Optional[Dict[str, Any]] = None
 
 # New schema for browser profiles
 class BrowserProfile(BaseModel):
@@ -200,6 +201,7 @@ class BrowserProfile(BaseModel):
     requires_clarification: Optional[bool] = None
     clarification_question: Optional[str] = None
     steps: Optional[List[Dict[str, Any]]] = None
+    timer: Optional[Dict[str, Any]] = None
 
 
 
@@ -301,4 +303,17 @@ class RefreshResponse(BaseModel):
     """Response model for catalogue refresh endpoint."""
     status: str = Field(..., description="Result status, e.g., 'ok' or 'error'")
     refreshed_at: str = Field(..., description="ISO timestamp of when the catalogue was refreshed")
+
+
+class ActiveTimersResponse(BaseModel):
+    """Response model for listing active background duration timers."""
+    timers: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class TimerCancelResponse(BaseModel):
+    """Response model for cancelling a task's active duration timer."""
+    task_id: str
+    cancelled: bool
+    status: str
+    message: str = ""
 

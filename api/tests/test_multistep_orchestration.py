@@ -122,6 +122,74 @@ class TestMultiStepOrchestration(unittest.TestCase):
         self.assertEqual(len(results), 2)
         self.assertTrue(all(r["status"] == "completed" for r in results))
 
+    def test_timer_metadata_stored_on_task_in_execute_task(self):
+        self.mock_adapter.execute_plan_step.return_value = ExecutionResult(
+            action_id="act_timer_1",
+            task_id="task_timer_1",
+            status="completed",
+            verification_status="verified",
+            started_at="2026-12-05T10:00:00Z",
+            completed_at="2026-12-05T10:00:01Z",
+            duration_ms=15,
+            verification=VerificationEvidence(
+                verified=True,
+                method="web_search_invocation",
+                verification_status="verified",
+                details={
+                    "timer_id": "tmr_yt_1",
+                    "duration_seconds": 30,
+                    "expires_at_epoch": 1700000030.0,
+                    "auto_stop_scheduled": True,
+                },
+            ),
+        )
+
+        task = self.orchestrator.run_command("play lofi on youtube for 30 seconds")
+        self.assertEqual(task["status"], "completed")
+        self.assertIn("timer", task)
+        self.assertEqual(
+            task["timer"],
+            {
+                "timer_id": "tmr_yt_1",
+                "duration_seconds": 30,
+                "expires_at_epoch": 1700000030.0,
+                "status": "scheduled",
+            },
+        )
+
+    def test_cancel_task_stops_duration_timer_and_handles_missing_executor(self):
+        created = self.orchestrator.create_task(
+            title="Timed Notepad",
+            command="Open Notepad",
+            auto_execute=False,
+        )
+        task_id = created["task_id"]
+        created["timer"] = {
+            "timer_id": task_id,
+            "duration_seconds": 45,
+            "expires_at_epoch": 1700000045.0,
+            "status": "scheduled",
+        }
+
+        cancelled = self.orchestrator.cancel_task(task_id)
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(cancelled["timer"]["status"], "cancelled")
+        self.mock_adapter.executor.cancel_duration_timer.assert_called_once_with(task_id)
+
+        # Also verify getattr guard when adapter has no executor attribute
+        class BareAdapter:
+            def cancel_action(self, action_id):
+                return True
+
+        self.orchestrator.adapter = BareAdapter()
+        created2 = self.orchestrator.create_task(
+            title="No Executor Adapter",
+            command="Open Notepad",
+            auto_execute=False,
+        )
+        cancelled2 = self.orchestrator.cancel_task(created2["task_id"])
+        self.assertEqual(cancelled2["status"], "cancelled")
+
 
 if __name__ == "__main__":
     unittest.main()

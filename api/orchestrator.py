@@ -887,6 +887,9 @@ class TaskOrchestrator:
         task["result"] = exec_result.to_dict()
         task["verification"] = exec_result.verification.to_dict() if exec_result.verification else None
         task["audit"] = exec_result.audit.to_dict() if exec_result.audit else None
+        timer_info = self._extract_timer_metadata(exec_result)
+        if timer_info:
+            task["timer"] = timer_info
 
         # Step 8: Truthful Verification & False Success Prevention
         is_verified = bool(exec_result.verification and exec_result.verification.verified)
@@ -1240,6 +1243,9 @@ class TaskOrchestrator:
                 task["result"] = exec_result.to_dict()
                 task["verification"] = exec_result.verification.to_dict() if exec_result.verification else None
                 task["audit"] = exec_result.audit.to_dict() if exec_result.audit else None
+                timer_info = self._extract_timer_metadata(exec_result)
+                if timer_info:
+                    task["timer"] = timer_info
                 task["duration_ms"] = exec_result.duration_ms
                 task["completed_at"] = exec_result.completed_at
 
@@ -1355,6 +1361,9 @@ class TaskOrchestrator:
                 task["result"] = exec_result.to_dict()
                 task["verification"] = exec_result.verification.to_dict() if exec_result.verification else None
                 task["audit"] = exec_result.audit.to_dict() if exec_result.audit else None
+                timer_info = self._extract_timer_metadata(exec_result)
+                if timer_info:
+                    task["timer"] = timer_info
                 task["duration_ms"] = exec_result.duration_ms
                 task["completed_at"] = exec_result.completed_at
                 task["message"] = f"Action '{action_name}' completed and verified successfully."
@@ -1405,6 +1414,21 @@ class TaskOrchestrator:
         # Resume execution through execute_task or run_pipeline
         return self.execute_task(task_id, timeout_seconds=timeout_seconds)
 
+    def _extract_timer_metadata(self, exec_result: Any) -> Optional[Dict[str, Any]]:
+        """Extract active timer metadata from execution verification details if present."""
+        verification = getattr(exec_result, "verification", None)
+        details = getattr(verification, "details", None) if verification else None
+        if not isinstance(details, dict):
+            return None
+        if not (details.get("timer_id") or details.get("auto_stop_scheduled")):
+            return None
+        return {
+            "timer_id": details.get("timer_id"),
+            "duration_seconds": details.get("duration_seconds"),
+            "expires_at_epoch": details.get("expires_at_epoch"),
+            "status": details.get("status", "scheduled"),
+        }
+
     def cancel_task(self, task_id: str) -> Dict[str, Any]:
         """Cancel a pending or running task and terminate active subprocesses."""
         task = self.tasks.get(task_id)
@@ -1421,11 +1445,53 @@ class TaskOrchestrator:
             self.adapter.cancel_action(active_action)
             task["active_action_id"] = None
 
+        executor = getattr(self.adapter, "executor", None)
+        cancel_timer_fn = getattr(executor, "cancel_duration_timer", None)
+        if callable(cancel_timer_fn):
+            cancel_timer_fn(task_id)
+        if isinstance(task.get("timer"), dict):
+            task["timer"]["status"] = "cancelled"
+
         self.state_machine.transition(task, "cancelled", "Task cancelled by user request.")
         task["completed_at"] = current_iso_timestamp()
         task["error_code"] = "ERR_CANCELLED"
         task["error_message"] = "Task was cancelled by user request."
         return task
+
+    def list_active_timers(self) -> List[Dict[str, Any]]:
+        """Return active duration timers from the automation executor."""
+        executor = getattr(self.adapter, "executor", None)
+        get_timers_fn = getattr(executor, "get_active_timers", None)
+        if callable(get_timers_fn):
+            timers = get_timers_fn()
+            if isinstance(timers, list):
+                return timers
+        return []
+
+    def cancel_task_timer(self, task_id: str) -> Dict[str, Any]:
+        """Cancel an active duration timer for a task."""
+        task = self.tasks.get(task_id)
+        executor = getattr(self.adapter, "executor", None)
+        cancel_timer_fn = getattr(executor, "cancel_duration_timer", None)
+        cancelled = bool(cancel_timer_fn(task_id)) if callable(cancel_timer_fn) else False
+
+        if task is None and not cancelled:
+            raise KeyError(f"Task '{task_id}' not found.")
+
+        if isinstance(task, dict) and isinstance(task.get("timer"), dict):
+            task["timer"]["status"] = "cancelled"
+            self._persist_task(task_id)
+
+        return {
+            "task_id": task_id,
+            "cancelled": cancelled,
+            "status": "cancelled" if cancelled else "no_active_timer",
+            "message": (
+                f"Active timer for task '{task_id}' cancelled."
+                if cancelled
+                else f"No active timer found for task '{task_id}'."
+            ),
+        }
 
     def run_command(
         self,
