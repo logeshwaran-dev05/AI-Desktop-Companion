@@ -31,6 +31,7 @@ from api.orchestrator_instance import orchestrator
 
 planner = TaskPlanner()
 from api.schemas import (
+    ActiveTimersResponse,
     AppCatalogueItem,
     BrowserProfile,
     CommandRunRequest,
@@ -45,6 +46,7 @@ from api.schemas import (
     TaskStatusResponse,
     TaskSubmitRequest,
     TaskSubmitResponse,
+    TimerCancelResponse,
     VoiceInputRequest,
     VoiceInputResponse,
     VoiceTranscriptRequest,
@@ -370,6 +372,14 @@ def list_tasks(task_status: Optional[str] = Query(None, alias="status")):
     return orchestrator.list_tasks(status=task_status)
 
 
+@app.get("/tasks/timers", response_model=ActiveTimersResponse)
+def list_active_timers():
+    """
+    List all currently scheduled active background duration timers.
+    """
+    return {"timers": orchestrator.list_active_timers()}
+
+
 @app.get("/tasks/{task_id}", response_model=TaskStatusResponse)
 def get_task_status(task_id: str):
     """
@@ -427,6 +437,7 @@ def get_task_result(task_id: str):
         "requires_clarification": task.get("requires_clarification"),
         "clarification_question": task.get("clarification_question"),
         "steps": task.get("steps"),
+        "timer": task.get("timer"),
     }
 
 
@@ -546,6 +557,20 @@ def cancel_task(task_id: str):
     }
 
 
+@app.post("/tasks/{task_id}/cancel-timer", response_model=TimerCancelResponse)
+def cancel_task_timer(task_id: str):
+    """
+    Cancel the active background duration timer for the specified task cleanly.
+    """
+    try:
+        return orchestrator.cancel_task_timer(task_id)
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found",
+        )
+
+
 @app.post("/tasks/run", response_model=TaskResultResponse)
 def run_command(request: CommandRunRequest):
     """
@@ -576,6 +601,7 @@ def run_command(request: CommandRunRequest):
         "requires_clarification": task.get("requires_clarification"),
         "clarification_question": task.get("clarification_question"),
         "steps": task.get("steps"),
+        "timer": task.get("timer"),
     }
 
 
