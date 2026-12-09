@@ -551,10 +551,15 @@ namespace JMVertex.Installer
                     shortcut.WorkingDirectory = Path.GetDirectoryName(targetScript);
                     shortcut.Description = "JM Vertex AI Desktop Companion";
 
-                    string iconImg = Path.Combine(targetDir, @"desktop\public\companion.webp.png");
-                    if (File.Exists(iconImg))
+                    string iconIco = Path.Combine(targetDir, @"desktop\public\app-icon.ico");
+                    string iconPng = Path.Combine(targetDir, @"desktop\public\app-icon.png");
+                    if (File.Exists(iconIco))
                     {
-                        shortcut.IconLocation = iconImg;
+                        shortcut.IconLocation = iconIco + ",0";
+                    }
+                    else if (File.Exists(iconPng))
+                    {
+                        shortcut.IconLocation = iconPng;
                     }
                     shortcut.Save();
                 }

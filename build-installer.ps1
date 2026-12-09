@@ -25,7 +25,7 @@ if (-not (Test-Path $outputDir)) {
 $outputExe = "$outputDir/JM-Vertex-AI-Companion-Setup.exe"
 
 Write-Host "[*] Compiling setup wizard with embedded application payload..." -ForegroundColor Yellow
-& $cscPath /target:winexe /optimize+ /resource:installer\payload.zip,payload.zip /out:$outputExe /reference:System.Windows.Forms.dll,System.Drawing.dll,System.dll,System.IO.Compression.FileSystem.dll installer\SetupWizard.cs
+& $cscPath /target:winexe /optimize+ /win32icon:desktop\public\app-icon.ico /resource:installer\payload.zip,payload.zip /out:$outputExe /reference:System.Windows.Forms.dll,System.Drawing.dll,System.dll,System.IO.Compression.FileSystem.dll installer\SetupWizard.cs
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host "[+] SUCCESS: Built $outputExe successfully!" -ForegroundColor Green

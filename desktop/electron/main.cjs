@@ -176,6 +176,49 @@ function loadWindow(win, viewName) {
   });
 }
 
+function getAppIconPath() {
+  const candidates = [
+    path.join(__dirname, '../public/app-icon.ico'),
+    path.join(__dirname, '../public/app-icon.png'),
+    path.join(__dirname, '../dist/app-icon.png'),
+    path.join(__dirname, '../public/companion.webp.png'),
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  return undefined;
+}
+
+function getAppIcon() {
+  const iconPath = getAppIconPath();
+  if (!iconPath) return undefined;
+  try {
+    const img = nativeImage.createFromPath(iconPath);
+    return img && !img.isEmpty() ? img : iconPath;
+  } catch {
+    return iconPath;
+  }
+}
+
+function refreshDesktopShortcutIcon() {
+  if (process.platform !== 'win32') return;
+  const icoPath = path.join(__dirname, '../public/app-icon.ico');
+  if (!fs.existsSync(icoPath)) return;
+  const psScript = `
+$desktop = [Environment]::GetFolderPath('Desktop')
+$lnk = Join-Path $desktop 'JM Vertex AI Companion.lnk'
+if (Test-Path $lnk) {
+  $sh = New-Object -ComObject WScript.Shell
+  $sc = $sh.CreateShortcut($lnk)
+  if ($sc.IconLocation -notlike '*app-icon.ico*') {
+    $sc.IconLocation = '${icoPath.replace(/'/g, "''")},0'
+    $sc.Save()
+  }
+}
+`;
+  runPowerShellEncoded(psScript, 3000);
+}
+
 function createDashboardWindow() {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
     dashboardWindow.show();
@@ -189,6 +232,7 @@ function createDashboardWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'JM Vertex — AI Desktop Companion',
+    icon: getAppIcon(),
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -238,6 +282,7 @@ function createAvatarWindow() {
     height,
     x,
     y,
+    icon: getAppIcon(),
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -284,8 +329,21 @@ function createAvatarWindow() {
 
 function createTray() {
   try {
-    const iconPath = path.join(__dirname, '../public/companion.webp.png');
-    let trayIcon = nativeImage.createFromPath(iconPath);
+    const trayCandidates = [
+      path.join(__dirname, '../public/app-icon.png'),
+      path.join(__dirname, '../public/app-icon.ico'),
+      path.join(__dirname, '../public/companion.webp.png'),
+    ];
+    let trayIcon = nativeImage.createEmpty();
+    for (const p of trayCandidates) {
+      if (fs.existsSync(p)) {
+        const img = nativeImage.createFromPath(p);
+        if (img && !img.isEmpty()) {
+          trayIcon = img;
+          break;
+        }
+      }
+    }
     if (trayIcon.isEmpty()) {
       console.warn('Tray icon is empty, skipping tray creation');
       return;
@@ -1535,6 +1593,10 @@ ipcMain.handle('companion:sync-state', (_event, data) => {
 
 app.whenReady().then(() => {
   console.log('[Electron] Application ready. Initializing Dashboard, Avatar, and System Tray...');
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.jmvertex.aicompanion');
+    refreshDesktopShortcutIcon();
+  }
   ensurePythonBackendRunning();
   createDashboardWindow();
   createAvatarWindow();
