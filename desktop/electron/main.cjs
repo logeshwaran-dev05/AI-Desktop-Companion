@@ -500,25 +500,110 @@ ipcMain.handle('companion:relaunch-app', () => {
   app.exit(0);
 });
 
+let activeElectronStopTimer = null;
+let activeElectronScrollTimer = null;
+
+function parseElectronDurationSeconds(text) {
+  if (!text) return 0;
+  const wordNums = {
+    a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5,
+    six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11,
+    twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, twenty: 20,
+    thirty: 30, forty: 40, fifty: 50, sixty: 60,
+  };
+  const m = String(text).match(
+    /\b(?:for\s+)?(\d+|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
+  );
+  if (!m) return 0;
+  const tok = m[1].toLowerCase().replace(/\s+/g, ' ').trim();
+  let val = /^\d+$/.test(tok) ? parseInt(tok, 10) : (tok.startsWith('half ') ? 0.5 : (wordNums[tok] || 0));
+  const unit = m[2].toLowerCase();
+  if (unit.startsWith('min')) val *= 60;
+  else if (unit.startsWith('h')) val *= 3600;
+  return Math.max(0, Math.round(val));
+}
+
+function scheduleElectronFallbackTimers(targetHint, durationSeconds, autoScroll) {
+  if (activeElectronStopTimer) {
+    clearTimeout(activeElectronStopTimer);
+    activeElectronStopTimer = null;
+  }
+  if (activeElectronScrollTimer) {
+    clearInterval(activeElectronScrollTimer);
+    activeElectronScrollTimer = null;
+  }
+  if (autoScroll && process.platform === 'win32') {
+    activeElectronScrollTimer = setInterval(() => {
+      try {
+        const psScroll = [
+          'Add-Type -AssemblyName System.Windows.Forms;',
+          '$p = Get-Process chrome,msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "Shorts|YouTube" } | Select-Object -First 1;',
+          'if ($p) {',
+          '  $sig = \'[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);\';',
+          '  $t = Add-Type -MemberDefinition $sig -Name Win32FG -Namespace JMVertex -PassThru;',
+          '  $null = $t::SetForegroundWindow($p.MainWindowHandle);',
+          '  Start-Sleep -Milliseconds 120;',
+          '  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}");',
+          '}',
+        ].join(' ');
+        execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psScroll}"`, { windowsHide: true, timeout: 3000 });
+      } catch {}
+    }, 20000);
+  }
+  if (durationSeconds > 0 && process.platform === 'win32') {
+    activeElectronStopTimer = setTimeout(() => {
+      if (activeElectronScrollTimer) {
+        clearInterval(activeElectronScrollTimer);
+        activeElectronScrollTimer = null;
+      }
+      activeElectronStopTimer = null;
+      try {
+        const psStop = [
+          'Add-Type -AssemblyName System.Windows.Forms;',
+          '$sig = \'[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);\';',
+          '$t = Add-Type -MemberDefinition $sig -Name Win32Stop -Namespace JMVertexStop -PassThru;',
+          '$t::keybd_event(0xB2, 0, 0, 0); $t::keybd_event(0xB2, 0, 2, 0);',
+          `$p = Get-Process chrome,msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "Shorts|YouTube|${String(targetHint || 'YouTube').replace(/[^a-zA-Z0-9 ]/g, '')}" } | Select-Object -First 1;`,
+          'if ($p) { $null = $t::SetForegroundWindow($p.MainWindowHandle); Start-Sleep -Milliseconds 120; [System.Windows.Forms.SendKeys]::SendWait("^w"); }',
+        ].join(' ');
+        execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psStop}"`, { windowsHide: true, timeout: 3500 });
+      } catch {}
+    }, durationSeconds * 1000);
+  }
+}
+
 // -- Destination-Based Desktop Movement & Launch Pipeline ---------------------
 ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
   const { appId, displayName, rawCommand, pathChoice, targetKind, query, actionType } = payload;
   const targetQuery = rawCommand || displayName || appId || '';
+  const fallbackDurationSec = parseElectronDurationSeconds(targetQuery);
+  const cleanedTargetQuery = targetQuery
+    .replace(/\s+(?:for\s+)?(?:\d+|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s*[?.!]*$/i, '')
+    .trim();
+  const isShortsOrReels = /\b(?:yt\s*shorts|youtube\s*shorts|shorts|yt\s*reels|youtube\s*reels|reels)\b/i.test(cleanedTargetQuery);
 
   // Extract effective query and actionType if not explicitly supplied
   let effectiveQuery = query || '';
   let effectiveActionType = actionType || 'open';
   if (!effectiveQuery) {
-    const playMatch = targetQuery.match(/\bplay\s+(.+?)(?:\s+on\s+(?:youtube|spotify)|\s*$)/i);
-    const searchMatch = targetQuery.match(/\bsearch\s+(.+?)(?:\s+on\s+(?:youtube|spotify)|\s*$)/i);
-    if (playMatch) {
-      effectiveQuery = playMatch[1].replace(/\b(?:on\s+youtube|on\s+spotify)\b/i, '').trim();
+    if (isShortsOrReels) {
+      effectiveQuery = 'yt shorts';
       effectiveActionType = 'play';
-    } else if (searchMatch) {
-      effectiveQuery = searchMatch[1].replace(/\b(?:on\s+youtube|on\s+spotify)\b/i, '').trim();
-      effectiveActionType = 'search';
+    } else {
+      const playMatch = cleanedTargetQuery.match(/\b(?:play|stream|watch|scroll)\s+(.+?)(?:\s+on\s+(?:youtube|spotify)|\s*$)/i);
+      const searchMatch = cleanedTargetQuery.match(/\bsearch\s+(.+?)(?:\s+on\s+(?:youtube|spotify)|\s*$)/i);
+      if (playMatch) {
+        effectiveQuery = playMatch[1].replace(/\b(?:on\s+youtube|on\s+spotify)\b/i, '').trim();
+        effectiveActionType = 'play';
+      } else if (searchMatch) {
+        effectiveQuery = searchMatch[1].replace(/\b(?:on\s+youtube|on\s+spotify)\b/i, '').trim();
+        effectiveActionType = 'search';
+      }
     }
   }
+  effectiveQuery = effectiveQuery
+    .replace(/\s+(?:for\s+)?(?:\d+|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s*[?.!]*$/i, '')
+    .trim();
 
   console.log(`[Electron] Starting destination-based task for "${targetQuery}" query="${effectiveQuery}" actionType="${effectiveActionType}" in ${executionMode} mode (kind: ${targetKind || 'auto'})`);
 
@@ -583,6 +668,9 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
     });
 
     const launchResult = await launchApp(webAppEntry.id, { query: effectiveQuery, actionType: effectiveActionType });
+    if (launchResult.success && (fallbackDurationSec > 0 || isShortsOrReels)) {
+      scheduleElectronFallbackTimers(webAppEntry.displayName, fallbackDurationSec, isShortsOrReels);
+    }
     const finalPhase = launchResult.success ? 'success' : 'failed';
     const finalMessage = launchResult.message || (launchResult.success ? `Opened ${launchResult.displayName}` : (launchResult.error || 'Failed to open web application'));
 
@@ -1275,6 +1363,14 @@ app.on('before-quit', () => {
 });
 
 app.on('before-quit', () => {
+  if (activeElectronStopTimer) {
+    clearTimeout(activeElectronStopTimer);
+    activeElectronStopTimer = null;
+  }
+  if (activeElectronScrollTimer) {
+    clearInterval(activeElectronScrollTimer);
+    activeElectronScrollTimer = null;
+  }
   stopPort8000Backend();
 });
 

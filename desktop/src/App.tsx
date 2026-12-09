@@ -642,7 +642,7 @@ export default function App() {
     const isHumanActivityCmd =
       !specificChoice &&
       (isMultiClause ||
-        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|\bfor\s+\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
           typoPreCheck
         ))
 

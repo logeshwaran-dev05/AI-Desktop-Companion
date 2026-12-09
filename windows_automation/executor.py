@@ -63,9 +63,10 @@ class WindowsAutomationExecutor:
         self._idempotency_cache: Dict[str, ExecutionResult] = {}
         # Cancellation requested set: action_id
         self._cancelled_actions: set = set()
-        # Duration timer registry: timer_id -> threading.Timer + metadata
+        # Duration timer registry: timer_id -> threading.Timer + metadata + scroll stop events
         self._active_timers: Dict[str, threading.Timer] = {}
         self._timer_metadata: Dict[str, Dict[str, Any]] = {}
+        self._active_scroll_events: Dict[str, threading.Event] = {}
         self._timer_lock = threading.Lock()
 
     def execute(self, request: ActionRequest) -> ExecutionResult:
@@ -190,7 +191,7 @@ class WindowsAutomationExecutor:
             gmail_prefilled = False
             if search_url and query:
                 q_lower = query.lower().strip()
-                if target_norm in ("youtube", "yt") and q_lower in ("yt shorts", "youtube shorts", "shorts"):
+                if target_norm in ("youtube", "yt") and q_lower in ("yt shorts", "youtube shorts", "shorts", "reels", "yt reels", "youtube reels"):
                     final_url = "https://www.youtube.com/shorts"
                 elif target_norm in ("youtube", "yt") and q_lower in ("youtube", "yt"):
                     final_url = web_url or "https://www.youtube.com"
@@ -1206,6 +1207,9 @@ class WindowsAutomationExecutor:
         def _on_timeout() -> None:
             with self._timer_lock:
                 self._active_timers.pop(timer_key, None)
+                scroll_ev = self._active_scroll_events.pop(timer_key, None)
+                if scroll_ev is not None:
+                    scroll_ev.set()
                 meta = self._timer_metadata.get(timer_key)
                 if meta:
                     meta["status"] = "expired"
@@ -1227,10 +1231,19 @@ class WindowsAutomationExecutor:
                 details={"timer_id": timer_key, "duration_seconds": duration_seconds, **stop_details},
             )
 
+        should_scroll = bool(params.get("auto_scroll") or (url and "/shorts" in url.lower()))
+        scroll_interval = float(params.get("scroll_interval_seconds") or 20.0)
+        if scroll_interval <= 0:
+            scroll_interval = 20.0
+
         with self._timer_lock:
             existing = self._active_timers.pop(timer_key, None)
             if existing is not None:
                 existing.cancel()
+            prev_scroll = self._active_scroll_events.pop(timer_key, None)
+            if prev_scroll is not None:
+                prev_scroll.set()
+
             timer = threading.Timer(duration_seconds, _on_timeout)
             timer.daemon = True
             self._active_timers[timer_key] = timer
@@ -1242,12 +1255,32 @@ class WindowsAutomationExecutor:
                 "url": url,
                 "duration_seconds": int(duration_seconds) if duration_seconds.is_integer() else duration_seconds,
                 "duration_behavior": behavior,
+                "auto_scroll_enabled": should_scroll,
                 "scheduled_at": current_iso_timestamp(),
                 "expires_at_epoch": expires_at,
                 "status": "scheduled",
             }
             self._timer_metadata[timer_key] = meta
             timer.start()
+
+            if should_scroll:
+                stop_ev = threading.Event()
+                self._active_scroll_events[timer_key] = stop_ev
+
+                def _scroll_loop() -> None:
+                    from windows_automation.gui_primitives import VK_CODES, focus_window_by_title, press_vk_key
+                    while not stop_ev.wait(scroll_interval):
+                        if time.time() >= expires_at - 1.0:
+                            break
+                        try:
+                            focused = focus_window_by_title("Shorts") or focus_window_by_title("YouTube")
+                            if focused:
+                                press_vk_key(VK_CODES["down"])
+                        except Exception:
+                            pass
+
+                t_scroll = threading.Thread(target=_scroll_loop, daemon=True)
+                t_scroll.start()
 
         self.audit_logger.log_event(
             event_type="duration_timer_scheduled",
@@ -1262,6 +1295,7 @@ class WindowsAutomationExecutor:
             "duration_behavior": behavior,
             "expires_at_epoch": expires_at,
             "auto_stop_scheduled": True,
+            "auto_scroll_enabled": should_scroll,
         }
 
     def cancel_duration_timer(self, timer_or_action_id: str) -> bool:
@@ -1277,6 +1311,9 @@ class WindowsAutomationExecutor:
                 if t is not None:
                     t.cancel()
                     cancelled = True
+                ev = self._active_scroll_events.pop(k, None)
+                if ev is not None:
+                    ev.set()
                 if k in self._timer_metadata:
                     self._timer_metadata[k]["status"] = "cancelled"
         if cancelled:

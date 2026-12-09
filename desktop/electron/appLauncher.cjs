@@ -675,7 +675,7 @@ async function launchApp(appId, options = {}) {
 
     if (appEntry.id === 'youtube' && options.query) {
       const qLow = String(options.query).toLowerCase().trim();
-      if (qLow === 'yt shorts' || qLow === 'youtube shorts' || qLow === 'shorts') {
+      if (qLow === 'yt shorts' || qLow === 'youtube shorts' || qLow === 'shorts' || qLow === 'reels' || qLow === 'yt reels' || qLow === 'youtube reels') {
         targetUrl = 'https://www.youtube.com/shorts';
       } else if (qLow === 'youtube' || qLow === 'yt') {
         targetUrl = appEntry.webUrl;

@@ -13,7 +13,7 @@ from ai_engine.schemas.command_schema import (
 
 from windows_automation.adapter import WindowsAutomationAdapter
 from windows_automation.catalogue import ApplicationRecord
-from ai_engine.nlp.duration_extractor import extract_duration
+from ai_engine.nlp.duration_extractor import extract_duration, strip_duration_phrase
 
 
 ResolutionStatus = Literal[
@@ -487,15 +487,7 @@ class TaskPlanner:
         cleaned_text = original_text
 
         if duration_seconds is not None:
-            duration_pattern = re.compile(
-                r"\s+for\s+\d+\s*"
-                r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)"
-                r"(?:\s+\d+\s*"
-                r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?))*"
-                r"\s*[?.!]*$",
-                re.IGNORECASE,
-            )
-            cleaned_text = duration_pattern.sub("", cleaned_text).strip()
+            cleaned_text = strip_duration_phrase(cleaned_text)
 
         cleaned_request = CommandRequest(
             text=cleaned_text,
@@ -729,21 +721,21 @@ class TaskPlanner:
 
         if status == "unsupported" or record is None:
             t_low = target.lower().strip()
-            if t_low in ("yt shorts", "youtube shorts", "shorts"):
+            if t_low in ("yt shorts", "youtube shorts", "shorts", "reels", "yt reels", "youtube reels"):
                 return self._response(
                     intent="navigate_url",
                     status="plan_ready",
-                    message="Open YouTube Shorts ready.",
+                    message="Open and scroll YouTube Shorts ready.",
                     application="YouTube Shorts",
-                    parameters={"url": "https://www.youtube.com/shorts"},
+                    parameters={"url": "https://www.youtube.com/shorts", "auto_scroll": True},
                     steps=[
                         PlanStep(
                             step_id=1,
                             action="navigate_url",
                             target="https://www.youtube.com/shorts",
                             depends_on=[],
-                            expected_outcome="Open YouTube Shorts in browser.",
-                            parameters={"url": "https://www.youtube.com/shorts"},
+                            expected_outcome="Open and scroll YouTube Shorts in browser.",
+                            parameters={"url": "https://www.youtube.com/shorts", "auto_scroll": True},
                         )
                     ],
                 )
@@ -1473,10 +1465,10 @@ class TaskPlanner:
                 ],
             )
 
-        # 8. Generic "play <song/video>" without explicit platform ("on/in ...") -> default to YouTube
+        # 8. Generic "play/scroll/watch <song/video/shorts>" without explicit platform ("on/in ...") -> default to YouTube
         if not re.search(r"\s+(?:on|in)\s+[a-zA-Z0-9_\s]+$", text, re.IGNORECASE):
             play_only = re.match(
-                r"^(?:(?:please|can you|could you)\s+)?(?:play|stream|listen\s+to)\s+(.+)$",
+                r"^(?:(?:please|can you|could you)\s+)?(?:(?:open|launch|start)\s+and\s+)?(?:play|stream|listen\s+to|scroll|watch|browse)\s+(.+)$",
                 text,
                 re.IGNORECASE,
             )
@@ -1484,21 +1476,21 @@ class TaskPlanner:
                 query = play_only.group(1).strip().rstrip("?.!,")
                 if query:
                     q_low = query.lower().strip()
-                    if q_low in ("yt shorts", "youtube shorts", "shorts"):
+                    if q_low in ("yt shorts", "youtube shorts", "shorts", "reels", "yt reels", "youtube reels"):
                         return self._response(
                             intent="navigate_url",
                             status="plan_ready",
-                            message="Play YouTube Shorts ready.",
+                            message="Play and scroll YouTube Shorts ready.",
                             application="YouTube Shorts",
-                            parameters={"url": "https://www.youtube.com/shorts"},
+                            parameters={"url": "https://www.youtube.com/shorts", "auto_scroll": True},
                             steps=[
                                 PlanStep(
                                     step_id=1,
                                     action="navigate_url",
                                     target="https://www.youtube.com/shorts",
                                     depends_on=[],
-                                    expected_outcome="Open and play YouTube Shorts.",
-                                    parameters={"url": "https://www.youtube.com/shorts"},
+                                    expected_outcome="Open and scroll YouTube Shorts.",
+                                    parameters={"url": "https://www.youtube.com/shorts", "auto_scroll": True},
                                 )
                             ],
                         )

@@ -748,6 +748,13 @@ class TestTaskPlanner(unittest.TestCase):
         self.assertEqual(open_yt.steps[0].action, "open_website")
         self.assertEqual(open_yt.steps[0].parameters.get("duration_seconds"), 600)
 
+        reels = self.planner.process_command(CommandRequest(text="scroll reels for ten min"))
+        self.assertEqual(reels.status, "plan_ready")
+        self.assertEqual(reels.steps[0].action, "navigate_url")
+        self.assertEqual(reels.steps[0].target, "https://www.youtube.com/shorts")
+        self.assertTrue(reels.steps[0].parameters.get("auto_scroll"))
+        self.assertEqual(reels.steps[0].parameters.get("duration_seconds"), 600)
+
 
 if __name__ == "__main__":
     unittest.main()

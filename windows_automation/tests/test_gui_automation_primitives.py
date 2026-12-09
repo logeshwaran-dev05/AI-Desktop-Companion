@@ -344,17 +344,27 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
             task_id="task-shorts-1",
             action_name="search_web_app",
             target="youtube",
-            parameters={"query": "yt shorts", "duration_seconds": 0.05, "duration_behavior": "stop_media_playback"},
+            parameters={
+                "query": "yt shorts",
+                "duration_seconds": 0.2,
+                "duration_behavior": "stop_media_playback",
+                "auto_scroll": True,
+                "scroll_interval_seconds": 0.05,
+            },
         )
         with patch.object(self.executor, "_open_url") as mock_open, \
+             patch("windows_automation.gui_primitives.focus_window_by_title", return_value=True), \
+             patch("windows_automation.gui_primitives.press_vk_key") as mock_vk, \
              patch("windows_automation.gui_primitives.close_or_stop_media_window", return_value={"media_stop_sent": True, "tab_closed": True}) as mock_stop:
             res = self.executor.execute(req_shorts)
             self.assertEqual(res.status, "completed")
             mock_open.assert_called_once_with("https://www.youtube.com/shorts", profile_dir=None, profile_name=None)
             self.assertTrue(res.verification.details.get("auto_stop_scheduled"))
-            self.assertEqual(res.verification.details.get("duration_seconds"), 0.05)
-            _time.sleep(0.18)
+            self.assertTrue(res.verification.details.get("auto_scroll_enabled"))
+            self.assertEqual(res.verification.details.get("duration_seconds"), 0.2)
+            _time.sleep(0.32)
             mock_stop.assert_called_once()
+            self.assertGreaterEqual(mock_vk.call_count, 1)
 
     def test_duration_timer_can_be_cancelled(self):
         req_yt = ActionRequest(
