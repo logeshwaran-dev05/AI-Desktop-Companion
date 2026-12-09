@@ -184,6 +184,77 @@ function LaunchBanner({ result, onCancel }: { result: LaunchResult; onCancel?: (
   )
 }
 
+function DurationAlertCard({
+  alert,
+  secondsLeft,
+  onContinue,
+  onClose,
+}: {
+  alert: import('./companion').DurationAlertInfo
+  secondsLeft: number
+  onContinue: () => void
+  onClose: () => void
+}) {
+  const mins = Math.max(1, Math.round(alert.durationSeconds / 60))
+  const extendLabel = alert.durationSeconds >= 60 ? `${mins} min` : `${alert.durationSeconds}s`
+  return (
+    <div
+      style={{
+        background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(239, 68, 68, 0.14))',
+        border: '1px solid rgba(245, 158, 11, 0.7)',
+        borderRadius: 12,
+        padding: '12px 14px',
+        margin: '8px 0',
+        boxShadow: '0 4px 16px rgba(245, 158, 11, 0.2)',
+      }}
+      role="alertdialog"
+      aria-live="assertive"
+    >
+      <div style={{ fontWeight: 700, fontSize: 13, color: '#fbbf24' }}>
+        ⏱️ Time&apos;s up on {alert.targetHint}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--mc-text-main)', marginTop: 4 }}>
+        Continue for another <strong>{extendLabel}</strong> or close now? Auto-closing in{' '}
+        <strong>{Math.max(0, secondsLeft)}s</strong> if no command is received.
+      </div>
+      <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+        <button
+          type="button"
+          onClick={onContinue}
+          style={{
+            background: '#10b981',
+            color: '#fff',
+            border: 'none',
+            borderRadius: 6,
+            padding: '6px 12px',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          ▶ Continue (+{extendLabel})
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          style={{
+            background: '#ef4444',
+            color: '#fff',
+            border: 'none',
+            borderRadius: 6,
+            padding: '6px 12px',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          ✕ Close Now
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // ── App Component ─────────────────────────────────────────────────────────────
 
 export default function App() {
@@ -233,6 +304,12 @@ export default function App() {
   const returnHomeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [launchState, setLaunchState] = useState<LaunchState>('idle')
   const [currentLaunchResult, setCurrentLaunchResult] = useState<LaunchResult | null>(null)
+
+  // ── Timed Media Alert & Extension state ──
+  const [durationAlert, setDurationAlert] = useState<import('./companion').DurationAlertInfo | null>(null)
+  const [durationGraceLeft, setDurationGraceLeft] = useState<number>(20)
+  const durationAlertRef = useRef<import('./companion').DurationAlertInfo | null>(null)
+  durationAlertRef.current = durationAlert
 
   // ── Auto-Updater & Software Versioning ──
   const [updateInfo, setUpdateInfo] = useState<import('./companion').UpdateInfo | null>(null)
@@ -410,12 +487,52 @@ export default function App() {
         if (mode) setExecutionMode(mode)
       })
 
+      const cleanupDurationAlert = window.companionAPI.onDurationAlert?.((info) => {
+        setDurationAlert(info)
+        setDurationGraceLeft(Math.max(1, Math.ceil((info.expiresAtEpoch - Date.now()) / 1000)))
+        setIsChatboxOpen(true)
+        setAvatarState('Approval Required')
+        const durText = info.durationSeconds >= 60 ? `${Math.round(info.durationSeconds / 60)} minutes` : `${info.durationSeconds} seconds`
+        voiceService.speakResponse(`Your ${durText} session on ${info.targetHint} is up. Say continue to keep watching, or close to stop.`)
+      })
+
+      const cleanupDurationResolved = window.companionAPI.onDurationResolved?.((res) => {
+        setDurationAlert(null)
+        const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        const msgText =
+          res.action === 'continued'
+            ? `▶ Extended ${res.targetHint || 'session'} for another ${Math.round((res.durationSeconds || 600) / 60) >= 1 && (res.durationSeconds || 0) >= 60 ? `${Math.round((res.durationSeconds || 600) / 60)} min` : `${res.durationSeconds}s`}.`
+            : res.action === 'auto_closed'
+            ? `⏹ Closed ${res.targetHint || 'media'} automatically (no command received).`
+            : `⏹ Closed ${res.targetHint || 'media'} cleanly.`
+        setMessages((prev) => [...prev, { id: Date.now() + Math.random(), author: 'Companion', text: msgText, time: timeNow }])
+        setAvatarState(res.action === 'continued' ? 'Success' : 'Idle')
+      })
+
       return () => {
         cleanup()
         if (cleanupMove) cleanupMove()
         if (cleanupProgress) cleanupProgress()
+        if (cleanupDurationAlert) cleanupDurationAlert()
+        if (cleanupDurationResolved) cleanupDurationResolved()
       }
     }
+  }, [])
+
+  useEffect(() => {
+    if (!durationAlert) return
+    const tick = setInterval(() => {
+      const rem = Math.max(0, Math.ceil((durationAlert.expiresAtEpoch - Date.now()) / 1000))
+      setDurationGraceLeft(rem)
+    }, 500)
+    return () => clearInterval(tick)
+  }, [durationAlert])
+
+  const handleDurationDecision = useCallback(async (decision: 'continue' | 'close', extendSeconds?: number) => {
+    if (!durationAlertRef.current) return
+    const targetExt = extendSeconds || durationAlertRef.current.durationSeconds || 600
+    setDurationAlert(null)
+    await window.companionAPI?.respondDurationAlert?.(decision, targetExt)
   }, [])
 
   // Cleanup mic & voice on unmount
@@ -525,6 +642,18 @@ export default function App() {
     rawText: string,
     specificChoice?: { name: string; path: string }
   ) => {
+    if (durationAlertRef.current) {
+      const low = rawText.trim().toLowerCase()
+      if (/\b(continue|yes|extend|more|keep|resume|yep|yeah)\b/.test(low)) {
+        await handleDurationDecision('continue')
+        return
+      }
+      if (/\b(close|stop|no|exit|quit|end|cancel)\b/.test(low)) {
+        await handleDurationDecision('close')
+        return
+      }
+    }
+
     // When a task is launched from the floating chatbox, collapse it so Doraemon travels alone
     if (isChatboxOpen) {
       setIsChatboxOpen(false)
@@ -679,6 +808,14 @@ export default function App() {
               data.result?.verification?.details?.copied_text ||
               ''
             const durSecs = data.result?.verification?.details?.duration_seconds
+            const isAutoScroll = Boolean(data.result?.verification?.details?.auto_scroll_enabled)
+            if (durSecs && window.companionAPI?.startDurationWatch) {
+              window.companionAPI.startDurationWatch({
+                targetHint: data.selected_application || displayName || 'YouTube',
+                durationSeconds: Number(durSecs),
+                autoScroll: isAutoScroll,
+              })
+            }
             const timerNote = durSecs ? `\n⏱️ Auto-stop timer active for ${durSecs}s.` : ''
             const replyMsg =
               (data.clarification_question ||
@@ -1364,6 +1501,16 @@ export default function App() {
                   ))
                 )}
 
+                {/* Active Duration Alert Prompt (Continue or Auto-Close) */}
+                {durationAlert && (
+                  <DurationAlertCard
+                    alert={durationAlert}
+                    secondsLeft={durationGraceLeft}
+                    onContinue={() => handleDurationDecision('continue')}
+                    onClose={() => handleDurationDecision('close')}
+                  />
+                )}
+
                 {/* Voice recording card if listening */}
                 {(isVoiceRecording || voiceTranscript) && (
                   <div className="chat-voice-card">
@@ -1615,6 +1762,14 @@ export default function App() {
 
         {/* Dynamic Content Views */}
         <div className="mc-scroll-area">
+          {durationAlert && (
+            <DurationAlertCard
+              alert={durationAlert}
+              secondsLeft={durationGraceLeft}
+              onContinue={() => handleDurationDecision('continue')}
+              onClose={() => handleDurationDecision('close')}
+            />
+          )}
           {/* ════ SOFTWARE AUTO-UPDATE BANNER ════ */}
           {((updateInfo && updateInfo.updateAvailable) || isUpdateReadyToRestart) && (
             <div

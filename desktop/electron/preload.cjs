@@ -66,4 +66,20 @@ contextBridge.exposeInMainWorld('companionAPI', {
     ipcRenderer.on('companion:update-completed', sub);
     return () => ipcRenderer.removeListener('companion:update-completed', sub);
   },
+
+  /**
+   * Timed Media Alert & Extension Controls
+   */
+  startDurationWatch: (data) => ipcRenderer.invoke('companion:start-duration-watch', data),
+  respondDurationAlert: (decision, extendSeconds) => ipcRenderer.invoke('companion:duration-alert-response', { decision, extendSeconds }),
+  onDurationAlert: (callback) => {
+    const sub = (_e, data) => callback(data);
+    ipcRenderer.on('companion:duration-alert', sub);
+    return () => ipcRenderer.removeListener('companion:duration-alert', sub);
+  },
+  onDurationResolved: (callback) => {
+    const sub = (_e, data) => callback(data);
+    ipcRenderer.on('companion:duration-resolved', sub);
+    return () => ipcRenderer.removeListener('companion:duration-resolved', sub);
+  },
 });

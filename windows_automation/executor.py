@@ -1269,7 +1269,18 @@ class WindowsAutomationExecutor:
 
                 def _scroll_loop() -> None:
                     from windows_automation.gui_primitives import VK_CODES, focus_window_by_title, press_vk_key
-                    while not stop_ev.wait(scroll_interval):
+                    while True:
+                        wait_s = scroll_interval
+                        # Match per-Short length when custom test scroll_interval wasn't forced
+                        if scroll_interval >= 10.0:
+                            probed = self._probe_active_short_length_seconds()
+                            if probed is not None:
+                                wait_s = max(6.0, min(95.0, float(probed - 2)))
+                        remaining = (expires_at - time.time()) - 1.0
+                        if remaining <= 0:
+                            break
+                        if stop_ev.wait(min(wait_s, remaining)):
+                            break
                         if time.time() >= expires_at - 1.0:
                             break
                         try:
@@ -1324,6 +1335,55 @@ class WindowsAutomationExecutor:
                 summary=f"Cancelled active duration timer '{timer_or_action_id}'.",
             )
         return cancelled
+
+    def _probe_active_short_length_seconds(self) -> Optional[int]:
+        """Probe current Chrome/Edge YouTube Shorts URL via UIAutomation and resolve video lengthSeconds."""
+        try:
+            import base64
+            import re as _re
+            import urllib.request as _req
+
+            ps_script = (
+                "Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes\n"
+                "$p = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | "
+                "Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'Shorts|YouTube' } | Select-Object -First 1\n"
+                "if (-not $p) { exit 0 }\n"
+                "$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)\n"
+                "$cond = New-Object System.Windows.Automation.PropertyCondition("
+                "[System.Windows.Automation.AutomationElement]::ControlTypeProperty, "
+                "[System.Windows.Automation.ControlType]::Edit)\n"
+                "foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {\n"
+                "  try { $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); "
+                "if ($vp -and $vp.Current.Value -match 'youtube\\.com/shorts/([a-zA-Z0-9_-]{11})') { Write-Output $vp.Current.Value; break } } catch {}\n"
+                "}"
+            )
+            b64 = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", b64],
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            ).decode("utf-8", errors="ignore").strip()
+            m_vid = _re.search(r"youtube\.com/shorts/([a-zA-Z0-9_-]{11})", out)
+            if not m_vid:
+                return None
+            vid = m_vid.group(1)
+            req = _req.Request(f"https://www.youtube.com/watch?v={vid}", headers={"User-Agent": "Mozilla/5.0"})
+            with _req.urlopen(req, timeout=4.0) as resp:
+                buf = ""
+                bytes_read = 0
+                while bytes_read < 1_600_000:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    bytes_read += len(chunk)
+                    buf += chunk.decode("utf-8", errors="ignore")
+                    m_len = _re.search(r'"lengthSeconds":"(\d+)"', buf)
+                    if m_len:
+                        return int(m_len.group(1))
+                    buf = buf[-64:]
+        except Exception:
+            pass
+        return None
 
     def get_active_timers(self) -> List[Dict[str, Any]]:
         """Return metadata for currently scheduled active duration timers."""

@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, shell } = 
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const { spawn, execSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { launchApp, APP_REGISTRY, waitForProcess } = require('./appLauncher.cjs');
@@ -502,6 +503,143 @@ ipcMain.handle('companion:relaunch-app', () => {
 
 let activeElectronStopTimer = null;
 let activeElectronScrollTimer = null;
+let activeElectronAlertGraceTimer = null;
+let activeDurationContext = null;
+
+function runPowerShellEncoded(scriptText, timeoutMs = 3500) {
+  if (process.platform !== 'win32') return '';
+  try {
+    const encoded = Buffer.from(String(scriptText), 'utf16le').toString('base64');
+    return execSync(`powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`, {
+      windowsHide: true,
+      timeout: timeoutMs,
+      encoding: 'utf8',
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function getBrowserActiveUrl() {
+  const psScript = `
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$procs = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'Shorts|YouTube' } | Select-Object -First 1
+if (-not $procs) { exit 0 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($procs.MainWindowHandle)
+if (-not $root) { exit 0 }
+$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+$edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+foreach ($e in $edits) {
+  try {
+    $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($vp -and $vp.Current.Value -match 'youtube\\.com/shorts/([a-zA-Z0-9_-]{11})') {
+      Write-Output $vp.Current.Value
+      break
+    }
+  } catch {}
+}
+`;
+  return runPowerShellEncoded(psScript, 2500);
+}
+
+function fetchShortLengthSeconds(videoId) {
+  return new Promise((resolve) => {
+    if (!videoId) return resolve(null);
+    const req = https.get(
+      `https://www.youtube.com/watch?v=${videoId}`,
+      { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, timeout: 4500 },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          return resolve(null);
+        }
+        let body = '';
+        let done = false;
+        res.on('data', (chunk) => {
+          if (done) return;
+          body += chunk;
+          const m = body.match(/"lengthSeconds":"(\d+)"/);
+          if (m && m[1]) {
+            done = true;
+            res.destroy();
+            resolve(parseInt(m[1], 10));
+          } else if (body.length > 1600000) {
+            body = body.slice(-100000);
+          }
+        });
+        res.on('end', () => {
+          if (done) return;
+          const m = body.match(/"lengthSeconds":"(\d+)"/);
+          resolve(m && m[1] ? parseInt(m[1], 10) : null);
+        });
+      }
+    );
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+  });
+}
+
+function focusMediaAndPressDown(targetHint) {
+  const safeHint = String(targetHint || 'YouTube').replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'YouTube';
+  const psScript = `
+$sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo);'
+$t = Add-Type -MemberDefinition $sig -Name Win32ScrollNext -Namespace JMVertex -PassThru
+$p = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match "Shorts|YouTube|${safeHint}" } | Select-Object -First 1
+if ($p) {
+  $null = $t::ShowWindow($p.MainWindowHandle, 9)
+  $null = $t::SetForegroundWindow($p.MainWindowHandle)
+  Start-Sleep -Milliseconds 140
+  $t::keybd_event(0x28, 0x50, 0, 0)
+  Start-Sleep -Milliseconds 35
+  $t::keybd_event(0x28, 0x50, 2, 0)
+  Write-Output "SCROLLED"
+}
+`;
+  return runPowerShellEncoded(psScript, 3000);
+}
+
+function stopAndCloseMediaTab(targetHint) {
+  const safeHint = String(targetHint || 'YouTube').replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'YouTube';
+  const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+$sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo);'
+$t = Add-Type -MemberDefinition $sig -Name Win32StopMedia -Namespace JMVertexStop -PassThru
+$t::keybd_event(0xB2, 0, 0, 0)
+Start-Sleep -Milliseconds 25
+$t::keybd_event(0xB2, 0, 2, 0)
+$p = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match "Shorts|YouTube|${safeHint}" } | Select-Object -First 1
+if ($p) {
+  $null = $t::SetForegroundWindow($p.MainWindowHandle)
+  Start-Sleep -Milliseconds 140
+  [System.Windows.Forms.SendKeys]::SendWait("^w")
+}
+`;
+  runPowerShellEncoded(psScript, 3500);
+}
+
+function clearAllDurationTimers() {
+  if (activeElectronStopTimer) {
+    clearTimeout(activeElectronStopTimer);
+    activeElectronStopTimer = null;
+  }
+  if (activeElectronScrollTimer) {
+    clearTimeout(activeElectronScrollTimer);
+    activeElectronScrollTimer = null;
+  }
+  if (activeElectronAlertGraceTimer) {
+    clearTimeout(activeElectronAlertGraceTimer);
+    activeElectronAlertGraceTimer = null;
+  }
+}
+
+function broadcastDurationEvent(channel, payload) {
+  if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+    dashboardWindow.webContents.send(channel, payload);
+  }
+  if (avatarWindow && !avatarWindow.isDestroyed()) {
+    avatarWindow.webContents.send(channel, payload);
+  }
+}
 
 function parseElectronDurationSeconds(text) {
   if (!text) return 0;
@@ -524,50 +662,85 @@ function parseElectronDurationSeconds(text) {
 }
 
 function scheduleElectronFallbackTimers(targetHint, durationSeconds, autoScroll) {
-  if (activeElectronStopTimer) {
-    clearTimeout(activeElectronStopTimer);
-    activeElectronStopTimer = null;
-  }
-  if (activeElectronScrollTimer) {
-    clearInterval(activeElectronScrollTimer);
-    activeElectronScrollTimer = null;
-  }
+  clearAllDurationTimers();
+  const startedAt = Date.now();
+  const sessionEndMs = durationSeconds > 0 ? startedAt + durationSeconds * 1000 : 0;
+  activeDurationContext = { targetHint, durationSeconds, autoScroll, startedAt, sessionEndMs };
+
   if (autoScroll && process.platform === 'win32') {
-    activeElectronScrollTimer = setInterval(() => {
-      try {
-        const psScroll = [
-          'Add-Type -AssemblyName System.Windows.Forms;',
-          '$p = Get-Process chrome,msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "Shorts|YouTube" } | Select-Object -First 1;',
-          'if ($p) {',
-          '  $sig = \'[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);\';',
-          '  $t = Add-Type -MemberDefinition $sig -Name Win32FG -Namespace JMVertex -PassThru;',
-          '  $null = $t::SetForegroundWindow($p.MainWindowHandle);',
-          '  Start-Sleep -Milliseconds 120;',
-          '  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}");',
-          '}',
-        ].join(' ');
-        execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psScroll}"`, { windowsHide: true, timeout: 3000 });
-      } catch {}
-    }, 20000);
+    const scheduleNextScroll = async (initialWaitMs) => {
+      activeElectronScrollTimer = setTimeout(async () => {
+        if (!activeDurationContext || !activeDurationContext.autoScroll) return;
+        if (sessionEndMs > 0 && Date.now() >= sessionEndMs - 1000) return;
+
+        let waitMs = 20000;
+        try {
+          const activeUrl = getBrowserActiveUrl();
+          const m = activeUrl.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]{11})/);
+          if (m && m[1]) {
+            const lenSec = await fetchShortLengthSeconds(m[1]);
+            if (lenSec && lenSec >= 5 && lenSec <= 120) {
+              // Wait approximately the current Short's remaining playback time before scrolling Down
+              waitMs = Math.max(6000, (lenSec - 2) * 1000);
+            }
+          }
+        } catch {}
+
+        if (sessionEndMs > 0) {
+          const remaining = sessionEndMs - Date.now();
+          if (remaining <= 1500) return;
+          waitMs = Math.min(waitMs, remaining - 500);
+        }
+
+        activeElectronScrollTimer = setTimeout(() => {
+          if (!activeDurationContext || !activeDurationContext.autoScroll) return;
+          if (sessionEndMs > 0 && Date.now() >= sessionEndMs - 500) return;
+          focusMediaAndPressDown(targetHint);
+          scheduleNextScroll(2000);
+        }, Math.max(2000, waitMs));
+      }, initialWaitMs);
+    };
+    // Initial 3s settle after browser opens before measuring first Short duration
+    scheduleNextScroll(3000);
   }
+
   if (durationSeconds > 0 && process.platform === 'win32') {
+    const graceSeconds = 20;
     activeElectronStopTimer = setTimeout(() => {
       if (activeElectronScrollTimer) {
-        clearInterval(activeElectronScrollTimer);
+        clearTimeout(activeElectronScrollTimer);
         activeElectronScrollTimer = null;
       }
       activeElectronStopTimer = null;
+
+      // Bring companion chatbox forward to alert the user: Continue or Close
       try {
-        const psStop = [
-          'Add-Type -AssemblyName System.Windows.Forms;',
-          '$sig = \'[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);\';',
-          '$t = Add-Type -MemberDefinition $sig -Name Win32Stop -Namespace JMVertexStop -PassThru;',
-          '$t::keybd_event(0xB2, 0, 0, 0); $t::keybd_event(0xB2, 0, 2, 0);',
-          `$p = Get-Process chrome,msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "Shorts|YouTube|${String(targetHint || 'YouTube').replace(/[^a-zA-Z0-9 ]/g, '')}" } | Select-Object -First 1;`,
-          'if ($p) { $null = $t::SetForegroundWindow($p.MainWindowHandle); Start-Sleep -Milliseconds 120; [System.Windows.Forms.SendKeys]::SendWait("^w"); }',
-        ].join(' ');
-        execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psStop}"`, { windowsHide: true, timeout: 3500 });
+        if (avatarWindow && !avatarWindow.isDestroyed()) {
+          avatarWindow.show();
+          avatarWindow.setAlwaysOnTop(true, 'screen-saver');
+          avatarWindow.webContents.send('companion:sync-state', { chatboxOpen: true, avatarState: 'Approval Required' });
+        }
       } catch {}
+
+      broadcastDurationEvent('companion:duration-alert', {
+        targetHint,
+        durationSeconds,
+        graceSeconds,
+        expiresAtEpoch: Date.now() + graceSeconds * 1000,
+        autoScroll,
+      });
+
+      // Auto-close playback if no reply arrives within the grace window
+      activeElectronAlertGraceTimer = setTimeout(() => {
+        activeElectronAlertGraceTimer = null;
+        activeDurationContext = null;
+        stopAndCloseMediaTab(targetHint);
+        broadcastDurationEvent('companion:duration-resolved', {
+          action: 'auto_closed',
+          targetHint,
+          reason: `No command received within ${graceSeconds}s; closed automatically.`,
+        });
+      }, graceSeconds * 1000);
     }, durationSeconds * 1000);
   }
 }
@@ -1249,6 +1422,41 @@ ipcMain.handle('companion:wake-avatar', () => {
   return true;
 });
 
+ipcMain.handle('companion:start-duration-watch', (_event, data = {}) => {
+  const targetHint = data.targetHint || 'YouTube';
+  const durationSeconds = Number(data.durationSeconds || 0);
+  const autoScroll = Boolean(data.autoScroll);
+  scheduleElectronFallbackTimers(targetHint, durationSeconds, autoScroll);
+  return true;
+});
+
+ipcMain.handle('companion:duration-alert-response', (_event, payload = {}) => {
+  const decision = payload.decision || 'close';
+  if (activeElectronAlertGraceTimer) {
+    clearTimeout(activeElectronAlertGraceTimer);
+    activeElectronAlertGraceTimer = null;
+  }
+  const ctx = activeDurationContext || { targetHint: 'YouTube', durationSeconds: 600, autoScroll: false };
+  if (decision === 'continue') {
+    const nextSeconds = Number(payload.extendSeconds) || ctx.durationSeconds || 600;
+    scheduleElectronFallbackTimers(ctx.targetHint, nextSeconds, ctx.autoScroll);
+    broadcastDurationEvent('companion:duration-resolved', {
+      action: 'continued',
+      targetHint: ctx.targetHint,
+      durationSeconds: nextSeconds,
+    });
+    return { success: true, action: 'continued', durationSeconds: nextSeconds };
+  }
+  activeDurationContext = null;
+  clearAllDurationTimers();
+  stopAndCloseMediaTab(ctx.targetHint);
+  broadcastDurationEvent('companion:duration-resolved', {
+    action: 'closed',
+    targetHint: ctx.targetHint,
+  });
+  return { success: true, action: 'closed' };
+});
+
 ipcMain.handle('companion:set-chatbox-open', (_event, isOpen) => {
   if (!avatarWindow || avatarWindow.isDestroyed()) return false;
   const [currX, currY] = avatarWindow.getPosition();
@@ -1363,14 +1571,7 @@ app.on('before-quit', () => {
 });
 
 app.on('before-quit', () => {
-  if (activeElectronStopTimer) {
-    clearTimeout(activeElectronStopTimer);
-    activeElectronStopTimer = null;
-  }
-  if (activeElectronScrollTimer) {
-    clearInterval(activeElectronScrollTimer);
-    activeElectronScrollTimer = null;
-  }
+  clearAllDurationTimers();
   stopPort8000Backend();
 });
 
