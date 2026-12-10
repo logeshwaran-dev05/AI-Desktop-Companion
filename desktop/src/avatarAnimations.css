@@ -184,6 +184,37 @@
   animation: avatar-attentive-pulse 1.8s ease-in-out infinite;
 }
 
+/* 10. Speaking — Expressive Rhythmic Talk Bounce */
+@keyframes doraemon-speaking-bounce {
+  0%, 100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  25% {
+    transform: translateY(-3px) scale(1.015, 1.022);
+  }
+  50% {
+    transform: translateY(-1px) scale(1.005, 0.995);
+  }
+  75% {
+    transform: translateY(-4px) scale(1.018, 1.025);
+  }
+}
+
+.avatar-state-speaking .doraemon-character-img {
+  animation: doraemon-speaking-bounce 0.72s ease-in-out infinite;
+}
+
+.speaking-bar {
+  display: inline-block;
+  width: 2.5px;
+  height: 8px;
+  background: #eb7a5c;
+  border-radius: 2px;
+}
+.speaking-bar.bar-1 { animation: listening-wave 0.45s ease-in-out infinite; }
+.speaking-bar.bar-2 { animation: listening-wave 0.6s ease-in-out infinite 0.12s; }
+.speaking-bar.bar-3 { animation: listening-wave 0.5s ease-in-out infinite 0.24s; }
+
 .listening-bar {
   display: inline-block;
   width: 2.5px;
@@ -224,8 +255,72 @@
   transition: transform 0.22s ease-in-out, filter 0.3s ease;
 }
 
+/* ── Entrance & Ambient Aura ─────────────────────────────────────────────── */
+@keyframes avatar-enter-pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes doraemon-aura-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: translate(-50%, -50%) scale(0.95);
+  }
+  50% {
+    opacity: 0.78;
+    transform: translate(-50%, -50%) scale(1.06);
+  }
+}
+
+.avatar-doraemon-wrap {
+  animation: avatar-enter-pop 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.doraemon-ambient-aura {
+  position: absolute;
+  left: 50%;
+  top: 56%;
+  width: 92%;
+  height: 76%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  filter: blur(14px);
+  background: radial-gradient(circle, rgba(235, 122, 92, 0.28) 0%, rgba(143, 122, 230, 0.16) 55%, transparent 75%);
+  animation: doraemon-aura-pulse 3.6s ease-in-out infinite;
+  transition: background 0.3s ease;
+}
+
+.avatar-state-listening .doraemon-ambient-aura {
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.38) 0%, transparent 72%);
+}
+
+.avatar-state-thinking .doraemon-ambient-aura {
+  background: radial-gradient(circle, rgba(168, 139, 250, 0.38) 0%, transparent 72%);
+}
+
+.avatar-state-speaking .doraemon-ambient-aura {
+  background: radial-gradient(circle, rgba(235, 122, 92, 0.44) 0%, rgba(168, 139, 250, 0.22) 55%, transparent 75%);
+}
+
+.avatar-state-success .doraemon-ambient-aura {
+  background: radial-gradient(circle, rgba(52, 211, 153, 0.42) 0%, transparent 72%);
+}
+
+.avatar-state-error .doraemon-ambient-aura {
+  background: radial-gradient(circle, rgba(248, 113, 113, 0.38) 0%, transparent 72%);
+}
+
 /* ── Reduced Motion Override ─────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
+  .avatar-doraemon-wrap,
+  .doraemon-ambient-aura,
   .doraemon-character-img,
   .doraemon-fx-running,
   .doraemon-fx-success {

@@ -21,13 +21,16 @@ if str(REPO_ROOT) not in sys.path:
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
 from ai_engine.planner.task_planner import TaskPlanner
 from ai_engine.schemas.command_schema import CommandRequest
 from api.catalogue_routes import router as catalogue_router
 from api.orchestrator import DuplicateRequestError, VoiceServiceUnavailableError
 from api.orchestrator_instance import orchestrator
+from api.tts_service import tts_engine
 
 planner = TaskPlanner()
 from api.schemas import (
@@ -58,6 +61,15 @@ app = FastAPI(
     version="1.1.0",
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-TTS-Synth-Ms", "X-TTS-Duration-S", "X-TTS-Engine"],
+)
+
 
 # Global in-memory storage for active tasks
 tasks: Dict[str, Dict[str, Any]] = {}
@@ -73,13 +85,19 @@ app.include_router(catalogue_router)
 # Browser Profiles Endpoint
 # ---------------------------------------------------------------------------
 
-@app.get("/api/browser/profiles", response_model=List[BrowserProfile])
-def get_browser_profiles_endpoint():
-    """Return discovered Chrome browser profiles.
+def get_browser_profiles(browser: str = "chrome") -> List[dict]:
+    """Wrapper to fetch browser profiles; facilitates testing.
+    Imports the actual implementation from windows_automation.browser_profiles.
     """
+    from windows_automation.browser_profiles import get_browser_profiles as _g
+    return _g(browser)
+
+@app.get("/api/browser/profiles")
+@app.get("/browser/profiles")
+def get_browser_profiles_endpoint():
+    """Return discovered Chrome browser profiles."""
     try:
-        from windows_automation.browser_profiles import get_browser_profiles
-        profiles = get_browser_profiles("chrome")
+        profiles = get_browser_profiles()
         return profiles
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
@@ -240,13 +258,19 @@ def submit_voice_transcript(request: VoiceTranscriptRequest):
 
 # ---------------------------------------------------------------------------
 # Browser Profiles Endpoint
-@app.get("/api/browser/profiles", response_model=List[BrowserProfile])
-def get_browser_profiles_endpoint():
-    """Return discovered Chrome browser profiles.
+def get_browser_profiles(browser: str = "chrome") -> List[dict]:
+    """Wrapper to fetch browser profiles; facilitates testing.
+    Imports the actual implementation from windows_automation.browser_profiles.
     """
+    from windows_automation.browser_profiles import get_browser_profiles as _g
+    return _g(browser)
+
+@app.get("/api/browser/profiles")
+@app.get("/browser/profiles")
+def get_browser_profiles_endpoint():
+    """Return discovered Chrome browser profiles."""
     try:
-        from windows_automation.browser_profiles import get_browser_profiles
-        profiles = get_browser_profiles("chrome")
+        profiles = get_browser_profiles()
         return profiles
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
@@ -546,6 +570,46 @@ def run_command(request: CommandRunRequest):
         "clarification_question": task.get("clarification_question"),
         "steps": task.get("steps"),
     }
+
+
+class TTSSynthesizeRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1200)
+    emotion: str = Field(default="neutral")
+    speed: Optional[float] = Field(default=None, ge=0.75, le=1.35)
+
+
+@app.get("/tts/health")
+def tts_health():
+    """Return neural TTS engine availability and model load status."""
+    return tts_engine.get_status()
+
+
+@app.post("/tts")
+def synthesize_speech(request: TTSSynthesizeRequest):
+    """Synthesize expressive Doraemon speech audio (WAV) using Kokoro-ONNX."""
+    try:
+        wav_bytes, metrics = tts_engine.synthesize_wav(
+            text=request.text,
+            emotion=request.emotion,
+            speed_override=request.speed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={
+            "Cache-Control": "no-store",
+            "X-TTS-Engine": "kokoro-onnx-v1.0",
+            "X-TTS-Synth-Ms": str(metrics["synth_ms"]),
+            "X-TTS-Duration-S": str(metrics["duration_s"]),
+        },
+    )
 
 
 if __name__ == "__main__":

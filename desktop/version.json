@@ -1,12 +1,8 @@
 {
-  "version": "1.0.6",
-
-  "releaseDate": "2026-11-24T17:00:50.062Z",
-  "updatedAt": 1795539650064
-}
-  "version": "1.0.7",
+  "version": "1.0.10",
   "name": "JM Vertex AI Desktop Companion",
-  "releaseDate": "2026-11-27",
+  "releaseDate": "2026-11-29T14:54:25.411Z",
+  "updatedAt": 1795964065413,
   "downloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",

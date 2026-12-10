@@ -38,3 +38,6 @@ __pycache__/
 
 # Portable binaries
 portable-app/
+
+# Local TTS model weights
+api/models/

@@ -24,6 +24,8 @@ class WindowsActionPolicy:
         "type_text",
         "clipboard_copy",
         "clipboard_paste",
+        "copy_text",
+        "paste_text",
         "press_hotkey",
         "click_element",
         "click_youtube_result",
@@ -136,7 +138,7 @@ class WindowsActionPolicy:
             )
 
         if not request.target or not request.target.strip():
-            if request.action_name in {"clipboard_copy", "wait", "type_text", "press_hotkey", "clipboard_paste", "click_youtube_result", "prompt_ai_chat", "open_website", "search", "play_video", "ask_prompt", "capture_ai_response", "batch_download", "compose_email"}:
+            if request.action_name in {"clipboard_copy", "copy_text", "wait", "type_text", "press_hotkey", "clipboard_paste", "paste_text", "click_youtube_result", "prompt_ai_chat", "open_website", "search", "play_video", "ask_prompt", "capture_ai_response", "batch_download", "compose_email"}:
                 request.target = "active_window"
             else:
                 return False, "ERR_INVALID_REQUEST", "Target cannot be empty."
@@ -192,6 +194,8 @@ class WindowsActionPolicy:
             "type_text",
             "clipboard_copy",
             "clipboard_paste",
+            "copy_text",
+            "paste_text",
             "press_hotkey",
             "click_element",
             "click_youtube_result",

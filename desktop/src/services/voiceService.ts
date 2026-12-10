@@ -11,7 +11,11 @@
  * - Graceful fallback and notice when cloud speech services are offline or blocked
  * - Built-in Voice Testing Suite: mic hardware test, TTS speaker test, voice simulation
  * - Safe resource cleanup preventing device locks and memory leaks
+ *
+ * TTS output is now delegated to ttsService (DoraemonTTSService) for consistent
+ * personality-aware voice — use ttsService.speak() for all companion speech.
  */
+import { ttsService } from './ttsService';
 
 export interface VoiceError {
   type:
@@ -435,30 +439,13 @@ class VoiceService {
   }
 
   /**
-   * Speaks a response text aloud using browser SpeechSynthesis if supported.
+   * Speaks a response text aloud using Doraemon's personality voice (ttsService).
+   * Delegates to DoraemonTTSService for consistent vocal identity across the app.
+   * @param text   Text to speak
+   * @param onEnd  Optional callback when speech finishes
    */
   public speakResponse(text: string, onEnd?: () => void): void {
-    if (typeof window === 'undefined' || !window.speechSynthesis) return;
-    try {
-      window.speechSynthesis.cancel();
-      // Clean emojis and symbols for speech synthesis
-      const cleanText = text.replace(/[\u{1F300}-\u{1FAFF}]/gu, '').replace(/[✦⧗✔✖⏹⚠⊘◈◷⚙]/g, '').trim();
-      if (!cleanText) return;
-
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      utterance.rate = 1.05;
-      utterance.pitch = 1.1; // Friendly Doraemon pitch
-
-      if (onEnd) {
-        utterance.onend = onEnd;
-        utterance.onerror = () => onEnd();
-      }
-
-      window.speechSynthesis.speak(utterance);
-    } catch (err) {
-      console.warn('[VoiceService] Speech synthesis failed:', err);
-      if (onEnd) onEnd();
-    }
+    ttsService.speak(text, 'neutral', onEnd);
   }
 }
 

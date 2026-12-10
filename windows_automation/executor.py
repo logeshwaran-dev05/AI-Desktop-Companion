@@ -182,6 +182,7 @@ class WindowsAutomationExecutor:
                     break
 
             import urllib.parse
+            gmail_prefilled = False
             if search_url and query:
                 final_url = f"{search_url}{urllib.parse.quote_plus(query)}"
                 if target_norm in ("youtube", "yt") and not (request.parameters or {}).get("search_only"):
@@ -201,6 +202,15 @@ class WindowsAutomationExecutor:
                         pass
             elif web_url:
                 final_url = web_url
+                if target_norm in ("gmail", "mail", "google mail"):
+                    body_txt = (request.parameters or {}).get("text") or ""
+                    to_txt = (request.parameters or {}).get("to") or ""
+                    if body_txt or to_txt:
+                        qs = urllib.parse.urlencode(
+                            {k: v for k, v in (("view", "cm"), ("fs", "1"), ("to", to_txt), ("body", body_txt)) if v}
+                        )
+                        final_url = f"https://mail.google.com/mail/?{qs}"
+                        gmail_prefilled = bool(body_txt)
             else:
                 final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query or request.target)}"
 
@@ -209,7 +219,13 @@ class WindowsAutomationExecutor:
                 verified=True,
                 method="web_search_invocation",
                 verification_status="verified",
-                details={"target": request.target, "url": final_url, "query": query, "type": "web_search"},
+                details={
+                    "target": request.target,
+                    "url": final_url,
+                    "query": query,
+                    "type": "web_search",
+                    **({"gmail_compose_prefilled": True} if gmail_prefilled else {}),
+                },
             )
             diag.launch_method = "web_search"
             diag.verification_summary = evidence.details
@@ -298,8 +314,12 @@ class WindowsAutomationExecutor:
                 diagnostics=diag,
             )
 
-        if request.action_name == "clipboard_copy":
-            from windows_automation.gui_primitives import clipboard_copy
+        if request.action_name in ("clipboard_copy", "copy_text"):
+            from windows_automation.gui_primitives import clipboard_copy, focus_window_by_title
+            target_win = request.target
+            if target_win and target_win.lower() not in {"active_window", "", "clipboard"}:
+                focus_window_by_title(target_win)
+                time.sleep(0.15)
             copied = clipboard_copy()
             evidence = VerificationEvidence(
                 verified=True,
@@ -319,10 +339,30 @@ class WindowsAutomationExecutor:
                 diagnostics=diag,
             )
 
-        if request.action_name == "clipboard_paste":
+        if request.action_name in ("clipboard_paste", "paste_text"):
             from windows_automation.gui_primitives import clipboard_paste, focus_window_by_title
             target_win = request.target
             params = request.parameters or {}
+            if params.get("gmail_compose_prefilled") and target_win and "gmail" in target_win.lower():
+                # Body was already pre-filled in Gmail Compose URL; avoid pasting body into the To: input
+                evidence = VerificationEvidence(
+                    verified=True,
+                    method="clipboard_paste",
+                    verification_status="verified",
+                    details={"target": target_win, "has_text": True, "prefilled_via_url": True},
+                )
+                return ExecutionResult(
+                    action_id=request.action_id,
+                    task_id=request.task_id,
+                    status="completed",
+                    verification_status="verified",
+                    started_at=started_at,
+                    completed_at=current_iso_timestamp(),
+                    duration_ms=int((time.monotonic() - start_time) * 1000),
+                    verification=evidence,
+                    diagnostics=diag,
+                )
+
             delay_val = params.get("delay_before_type", params.get("delay_before_paste"))
             if delay_val is not None:
                 delay_before = float(delay_val)
@@ -333,8 +373,18 @@ class WindowsAutomationExecutor:
 
             if delay_before > 0:
                 time.sleep(min(delay_before, 10.0))
-            if target_win and target_win not in {"active_window", ""}:
-                focus_window_by_title(target_win)
+            if target_win and target_win.lower() not in {"active_window", "", "clipboard"}:
+                focused = focus_window_by_title(target_win)
+                if not focused:
+                    # Auto-launch destination desktop app (e.g. Notepad) if not open yet
+                    try:
+                        res = self.catalogue.resolve(target_win)
+                        if res.status == "resolved" and res.matched_record and res.matched_record.executable_path:
+                            os.startfile(res.matched_record.executable_path)
+                            time.sleep(2.0)
+                            focus_window_by_title(target_win)
+                    except Exception:
+                        pass
             text = params.get("text")
             clipboard_paste(target_app=target_win, text=text)
             evidence = VerificationEvidence(
@@ -417,9 +467,9 @@ class WindowsAutomationExecutor:
             if use_clipboard and prompt:
                 clipboard_paste(target_app=target_ai, text=prompt)
                 if press_enter:
-                    from windows_automation.gui_primitives import press_hotkey
-                    time.sleep(0.1)
-                    press_hotkey("enter")
+                    from windows_automation.gui_primitives import press_vk_key, VK_CODES
+                    time.sleep(0.4)
+                    press_vk_key(VK_CODES["enter"])
             elif prompt:
                 type_text(prompt, press_enter=press_enter)
 
@@ -427,7 +477,7 @@ class WindowsAutomationExecutor:
                 verified=True,
                 method="prompt_ai_chat",
                 verification_status="verified",
-                details={"target": target_ai, "prompt_length": len(prompt), "submitted": press_enter},
+                details={"target": target_ai, "prompt_length": len(prompt), "submitted": press_enter, "prompt_sent": prompt},
             )
             return ExecutionResult(
                 action_id=request.action_id,
@@ -442,19 +492,29 @@ class WindowsAutomationExecutor:
             )
 
         if request.action_name == "capture_ai_response":
-            from windows_automation.gui_primitives import focus_window_by_title, press_hotkey, get_clipboard_text
+            from windows_automation.gui_primitives import focus_window_by_title, press_hotkey, get_clipboard_text, set_clipboard_text
             target_ai = request.target or "ChatGPT"
-            delay_before = float((request.parameters or {}).get("delay_before_capture", 5.0))
+            delay_before = float((request.parameters or {}).get("delay_before_capture", 8.0))
             if delay_before > 0:
-                time.sleep(min(delay_before, 10.0))
+                time.sleep(min(delay_before, 15.0))
             focus_window_by_title(target_ai)
-            # Copy latest AI response (Ctrl+Shift+C copies last response in ChatGPT; fallback Ctrl+C)
-            if "chatgpt" in target_ai.lower():
-                press_hotkey("ctrl", "shift", "c")
-            else:
-                press_hotkey("ctrl", "c")
+            time.sleep(0.2)
+            # Use Ctrl+A -> Ctrl+C to avoid Chrome's Ctrl+Shift+C DevTools Inspector shortcut
+            press_hotkey("ctrl", "a")
             time.sleep(0.15)
-            captured_text = get_clipboard_text() or ""
+            press_hotkey("ctrl", "c")
+            time.sleep(0.2)
+            raw_copied = get_clipboard_text() or ""
+            # Extract generated reply after the user's prompt and strip trailing ChatGPT/Gemini UI chrome
+            prompt_sent = (request.parameters or {}).get("prompt_sent") or (request.parameters or {}).get("prompt") or ""
+            captured_text = raw_copied.strip()
+            if prompt_sent and prompt_sent in captured_text:
+                captured_text = captured_text.split(prompt_sent, 1)[-1].strip()
+            for footer_marker in ("ChatGPT can make mistakes", "Ask anything", "Gemini can make mistakes"):
+                if footer_marker in captured_text:
+                    captured_text = captured_text.split(footer_marker, 1)[0].strip()
+            if captured_text:
+                set_clipboard_text(captured_text)
             evidence = VerificationEvidence(
                 verified=True,
                 method="capture_ai_response",

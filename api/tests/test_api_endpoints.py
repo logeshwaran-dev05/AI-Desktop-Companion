@@ -7,6 +7,7 @@ from typing import Any, Dict
 from unittest.mock import MagicMock
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 import api.main as main_module
 from api.schemas import (
@@ -56,6 +57,22 @@ class TestAPIEndpoints(unittest.TestCase):
         catalogue = main_module.list_catalogue()
         self.assertIsInstance(catalogue, list)
         self.assertGreaterEqual(len(catalogue), 7)
+        app_names = [item["app_name"] for item in catalogue]
+        self.assertIn("Notepad", app_names)
+        self.assertIn("Calculator", app_names)
+        self.assertIn("Google Chrome", app_names)
+
+    def test_list_catalogue_http_response_validation(self):
+        client = TestClient(main_module.app)
+        response = client.get("/catalogue")
+        self.assertEqual(response.status_code, 200)
+        catalogue = response.json()
+        self.assertIsInstance(catalogue, list)
+        self.assertGreaterEqual(len(catalogue), 7)
+        for item in catalogue:
+            self.assertIn("app_id", item)
+            self.assertIn("app_name", item)
+            self.assertIn("allowlisted", item)
         app_names = [item["app_name"] for item in catalogue]
         self.assertIn("Notepad", app_names)
         self.assertIn("Calculator", app_names)

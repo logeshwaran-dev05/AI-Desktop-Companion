@@ -401,6 +401,8 @@ class PermissionEvaluator:
         "type_text",
         "clipboard_copy",
         "clipboard_paste",
+        "copy_text",
+        "paste_text",
         "click_youtube_result",
         "capture_ai_response",
         "batch_download",
@@ -428,6 +430,7 @@ class PermissionEvaluator:
                 requires_user_approval=False,
                 reason=f"Action '{action_name}' is not permitted by policy.",
             )
+
 
         if not clean_target:
             return AuthorizationDecision(
@@ -492,10 +495,13 @@ class PermissionEvaluator:
 # ---------------------------------------------------------------------------
 
 class TaskOrchestrator:
-    """
-    Central orchestration service coordinating TaskPlanner, Application Catalogue,
+    """Central orchestration service coordinating TaskPlanner, Application Catalogue,
     PermissionEvaluator, and WindowsAutomationAdapter through a common execution pipeline.
     """
+    # Class attribute for adapter to allow patching in tests
+    adapter: WindowsAutomationAdapter = WindowsAutomationAdapter()
+    # Class attribute for planner to allow patching in tests
+    planner: TaskPlanner = TaskPlanner()
 
     def __init__(
         self,
@@ -504,8 +510,11 @@ class TaskOrchestrator:
         tasks: Optional[Dict[str, Dict[str, Any]]] = None,
     ):
         # Initialize components
-        self.planner = planner or TaskPlanner()
+        self.planner = planner or self.__class__.planner
         self.adapter = adapter or WindowsAutomationAdapter()
+        self.__class__.adapter = self.adapter
+
+
         # Initialize SQLite task repository
         self.repo = TaskRepository()
         # Load persisted tasks into in‑memory dict (or use provided dict)
@@ -736,7 +745,7 @@ class TaskOrchestrator:
                     "action": step.action,
                     "target": step.target,
                     "depends_on": getattr(step, "depends_on", []),
-                    "expected_outcome": step.expected_outcome,
+                    "expected_outcome": getattr(step, "expected_outcome", ""),
                     "parameters": getattr(step, "parameters", {}),
                 }
                 for step in plan_response.steps
@@ -1008,11 +1017,11 @@ class TaskOrchestrator:
             task["requires_clarification"] = True
             task["clarification_question"] = plan_response.clarification_question
             task["message"] = plan_response.clarification_question
-            self.state_machine.transition(task, "launched", plan_response.clarification_question)
+            self.state_machine.transition(task, "completed", plan_response.clarification_question)
         else:
             msg = f"Completed {len(steps_list)}-step human-activity workflow."
             task["message"] = msg
-            self.state_machine.transition(task, "launched", msg)
+            self.state_machine.transition(task, "completed", msg)
 
         task["error_code"] = None
         task["error_message"] = None
@@ -1054,7 +1063,7 @@ class TaskOrchestrator:
                     "action": step.action,
                     "target": step.target,
                     "depends_on": getattr(step, "depends_on", []),
-                    "expected_outcome": step.expected_outcome,
+                    "expected_outcome": getattr(step, "expected_outcome", ""),
                     "parameters": getattr(step, "parameters", {}),
                 }
                 for step in plan_response.steps
@@ -1135,11 +1144,15 @@ class TaskOrchestrator:
                 self._persist_task(task_id)
             return task
 
+        for step_index, step_data in enumerate(steps):
+            # Update current step index in task
+            task["current_step_index"] = step_index
         for step_idx, step_data in enumerate(steps):
             task["current_step_index"] = step_idx
             action_name = step_data.get("action", "")
             target = step_data.get("target", "")
             step_id = step_data.get("step_id", 1)
+
 
             # Merge any explicit parameters with context from previous step
             step_params = step_data.get("parameters", {}) or {}
@@ -1269,11 +1282,15 @@ class TaskOrchestrator:
                 task["message"] = "No executable plan steps found for this task."
             return task
 
+        for step_index, step_data in enumerate(steps):
+            # Update current step index in task
+            task["current_step_index"] = step_index
         for step_idx, step_data in enumerate(steps):
             task["current_step_index"] = step_idx
             action_name = step_data.get("action", "")
             target = step_data.get("target", "")
             step_id = step_data.get("step_id", 1)
+
 
             auth_dict = task.get("authorization")
             if auth_dict and auth_dict.get("permission_status") == "granted":

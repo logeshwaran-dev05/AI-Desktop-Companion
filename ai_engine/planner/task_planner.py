@@ -370,6 +370,8 @@ class TaskPlanner:
         text = " ".join(
             (request.text or "").strip().split()
         )
+        # Normalize common fast-typing typos ("adn" -> "and", "nad" -> "and")
+        text = re.sub(r"\b(?:adn|nad)\b", "and", text, flags=re.IGNORECASE)
 
         # 1. Empty input.
         if not text:
@@ -758,7 +760,7 @@ class TaskPlanner:
                     "text": prompt,
                     "ai_app": ai_display,
                     "press_enter": True,
-                    "delay_before_type": 2.0,
+                    "delay_before_type": 3.0,
                 },
             ),
         ]
@@ -859,6 +861,18 @@ class TaskPlanner:
 
         app_query = m.group(1).strip()
         content = m.group(2).strip()
+        # Handle creative/meta requests like "type a few lines on your own" / "write something"
+        if re.match(
+            r"^(?:an?\s+)?(?:few\s+lines|something|anything|a\s+(?:short\s+)?note|some\s+text)(?:\s+(?:on\s+yo?ur\s+own|for\s+me|yourself))?$",
+            content,
+            re.IGNORECASE,
+        ):
+            content = (
+                "Hello from OmniCompanion!\n"
+                "Your AI Desktop Companion is ready to help with your daily tasks.\n"
+                "Have a productive and awesome day!"
+            )
+
         res_status, record, _ = self._resolve_application(app_query)
         if res_status != "resolved" or record is None:
             return None
@@ -1151,5 +1165,33 @@ class TaskPlanner:
                     ),
                 ],
             )
+
+        # 8. Generic "play <song/video>" without explicit platform ("on/in ...") -> default to YouTube
+        if not re.search(r"\s+(?:on|in)\s+[a-zA-Z0-9_\s]+$", text, re.IGNORECASE):
+            play_only = re.match(
+                r"^(?:(?:please|can you|could you)\s+)?(?:play|stream|listen\s+to)\s+(.+)$",
+                text,
+                re.IGNORECASE,
+            )
+            if play_only:
+                query = play_only.group(1).strip().rstrip("?.!,")
+                if query:
+                    return self._response(
+                        intent="search_web_app",
+                        status="plan_ready",
+                        message=f"Play '{query}' on YouTube ready.",
+                        application="YouTube",
+                        parameters={"query": query},
+                        steps=[
+                            PlanStep(
+                                step_id=1,
+                                action="search_web_app",
+                                target="youtube",
+                                depends_on=[],
+                                expected_outcome=f"Play '{query}' on YouTube.",
+                                parameters={"query": query},
+                            )
+                        ],
+                    )
 
         return None

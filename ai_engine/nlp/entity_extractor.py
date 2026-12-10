@@ -119,6 +119,27 @@ class EntityExtractor:
             match[0] for match in matches
         }
 
+        # Prefer canonical Start Menu / Start Apps / built-in records over raw App Paths exe stems
+        if len(matching_app_ids) > 1:
+            canonical_sources = {
+                "start_apps",
+                "start_menu_user",
+                "start_menu_all_users",
+                "system_builtin",
+            }
+            canonical_ids = {
+                record.app_id
+                for record in records
+                if record.app_id in matching_app_ids
+                and getattr(record, "source", None) in canonical_sources
+            }
+            if canonical_ids:
+                matches = [
+                    match for match in matches
+                    if match[0] in canonical_ids
+                ]
+                matching_app_ids = canonical_ids
+
         # Avoid arbitrarily selecting between different applications.
         if len(matching_app_ids) != 1:
             return None
