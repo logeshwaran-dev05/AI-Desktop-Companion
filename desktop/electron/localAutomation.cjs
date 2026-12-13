@@ -1,0 +1,858 @@
+/**
+ * LOCAL WIN32 & MULTI-COMMAND AUTOMATION ENGINE (Electron Main Process)
+ * =====================================================================
+ * Executes typography-tolerant, multi-step, typing, copy/paste, AI prompting,
+ * and arbitrary website destination tasks natively on Windows using ShellExecute
+ * + Win32 SendInput/Clipboard via Base64-encoded STA PowerShell, even when the
+ * optional Python FastAPI backend (port 8000) is offline or unavailable.
+ */
+
+const { execFile } = require('child_process');
+const { APP_REGISTRY, launchApp } = require('./appLauncher.cjs');
+
+const TYPO_CONNECTORS = {
+  adn: 'and',
+  nad: 'and',
+  abd: 'and',
+  thne: 'then',
+  tehn: 'then',
+  thn: 'then',
+};
+
+const TYPO_VERBS = {
+  opne: 'open',
+  opn: 'open',
+  oepn: 'open',
+  opem: 'open',
+  lauch: 'launch',
+  launh: 'launch',
+  launc: 'launch',
+  lnch: 'launch',
+  strt: 'start',
+  statr: 'start',
+  satrt: 'start',
+  tpye: 'type',
+  teyp: 'type',
+  teype: 'type',
+  tyep: 'type',
+  typr: 'type',
+  tye: 'type',
+  wirte: 'write',
+  wriet: 'write',
+  wtire: 'write',
+  wrte: 'write',
+  enetr: 'enter',
+  entet: 'enter',
+  serch: 'search',
+  saerch: 'search',
+  seach: 'search',
+  srch: 'search',
+  paly: 'play',
+  plya: 'play',
+  playe: 'play',
+  aks: 'ask',
+  sak: 'ask',
+  psate: 'paste',
+  paset: 'paste',
+  patse: 'paste',
+  pste: 'paste',
+  coyp: 'copy',
+  cpoy: 'copy',
+  coopy: 'copy',
+  clsoe: 'close',
+  colse: 'close',
+  vist: 'visit',
+  vsit: 'visit',
+};
+
+const TYPO_TARGETS = {
+  notpad: 'notepad',
+  notepd: 'notepad',
+  noteapd: 'notepad',
+  notepda: 'notepad',
+  notepad: 'notepad',
+  calclator: 'calculator',
+  calculater: 'calculator',
+  caluclator: 'calculator',
+  youtbe: 'youtube',
+  yuotube: 'youtube',
+  yotube: 'youtube',
+  chorme: 'chrome',
+  chrone: 'chrome',
+  whastapp: 'whatsapp',
+  whatapp: 'whatsapp',
+  gamil: 'gmail',
+  gmal: 'gmail',
+};
+
+const PAYLOAD_VERBS = new Set(['type', 'write', 'enter', 'ask', 'tell', 'prompt']);
+const ACTION_BREAK_VERBS = new Set([
+  'open', 'launch', 'start', 'run', 'play', 'stream', 'search', 'find',
+  'ask', 'tell', 'prompt', 'go', 'visit', 'navigate', 'press', 'hit',
+  'copy', 'paste', 'message', 'send', 'close', 'type', 'write', 'enter',
+]);
+
+const DEFAULT_TYPED_SAMPLE =
+  'Hello from OmniCompanion!\n' +
+  'Your AI Desktop Companion is ready to help with your daily tasks.\n' +
+  'Have a productive and awesome day!';
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function escapePsSingle(str) {
+  return String(str ?? '').replace(/'/g, "''");
+}
+
+function toBase64Utf8(str) {
+  return Buffer.from(String(str ?? ''), 'utf8').toString('base64');
+}
+
+/**
+ * Runs a PowerShell script with `-STA -EncodedCommand` (UTF-16LE Base64) so
+ * System.Windows.Forms.Clipboard and nested quotes behave reliably.
+ */
+function runPowerShellEncodedSta(scriptText, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    const encoded = Buffer.from(String(scriptText), 'utf16le').toString('base64');
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+      { windowsHide: true, timeout: timeoutMs },
+      (err, stdout, stderr) => {
+        if (err) {
+          resolve({ ok: false, stdout: (stdout || '').trim(), stderr: (stderr || err.message || '').trim() });
+          return;
+        }
+        resolve({ ok: true, stdout: (stdout || '').trim(), stderr: (stderr || '').trim() });
+      }
+    );
+  });
+}
+
+/**
+ * Normalizes multi-word aliases and fast-typing typos in verbs, connectors,
+ * and well-known app names without corrupting free-form text/prompts.
+ */
+function normalizeCommandTypos(rawText) {
+  if (!rawText || typeof rawText !== 'string') return '';
+  let text = rawText.trim().replace(/\s+/g, ' ');
+  // Multi-word common aliases
+  text = text
+    .replace(/\bnote\s+pad\b/gi, 'notepad')
+    .replace(/\bchat\s+gpt\b/gi, 'chatgpt')
+    .replace(/\byou\s+tube\b/gi, 'youtube')
+    .replace(/\bwhats\s+app\b/gi, 'whatsapp');
+
+  const tokens = text.split(' ');
+  const out = [];
+  let inPayload = false;
+  let expectVerb = true;
+
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const tok = tokens[idx];
+    if (!tok) continue;
+
+    let trailing = '';
+    let core = tok;
+    while (core.length > 0 && (core.endsWith(',') || core.endsWith(';'))) {
+      trailing = core[core.length - 1] + trailing;
+      core = core.slice(0, -1);
+    }
+
+    let low = core.toLowerCase();
+
+    if (inPayload && (low === 'and' || low === 'adn' || low === 'nad' || low === 'then' || low === 'thne' || low === 'tehn')) {
+      const nextRaw = idx + 1 < tokens.length ? tokens[idx + 1].toLowerCase().replace(/[,;:]+$/, '') : '';
+      const nextNorm = TYPO_VERBS[nextRaw] || TYPO_TARGETS[nextRaw] || nextRaw;
+      if (ACTION_BREAK_VERBS.has(nextNorm) || nextNorm === 'paste' || nextNorm === 'copy') {
+        inPayload = false;
+        expectVerb = true;
+      }
+    }
+
+    if (!inPayload) {
+      if (TYPO_CONNECTORS[low]) {
+        core = TYPO_CONNECTORS[low];
+        low = core;
+        expectVerb = true;
+      } else if (expectVerb && TYPO_VERBS[low]) {
+        core = TYPO_VERBS[low];
+        low = core;
+        expectVerb = false;
+      } else if (TYPO_TARGETS[low]) {
+        core = TYPO_TARGETS[low];
+        low = core;
+        expectVerb = false;
+      } else if (low === 'and' || low === 'then' || low === 'next' || low === '&' || trailing.startsWith(',') || trailing.startsWith(';')) {
+        expectVerb = true;
+      } else if (!['please', 'can', 'you', 'could'].includes(low)) {
+        expectVerb = false;
+      }
+
+      if (PAYLOAD_VERBS.has(low)) {
+        inPayload = true;
+      }
+    } else if (
+      trailing.includes(';') ||
+      (trailing.endsWith(',') &&
+        idx + 1 < tokens.length &&
+        ACTION_BREAK_VERBS.has(
+          TYPO_VERBS[tokens[idx + 1].toLowerCase().replace(/[,;:]+$/, '')] ||
+            tokens[idx + 1].toLowerCase().replace(/[,;:]+$/, '')
+        ))
+    ) {
+      inPayload = false;
+      expectVerb = true;
+    }
+
+    out.push(core + trailing);
+  }
+
+  return out.join(' ');
+}
+
+/**
+ * Resolves a human destination/source name ("notepad", "gpt", "docs.google.com",
+ * "gmail", "reddit.com/r/python") into launch & Win32 window-title hints.
+ */
+function resolveTargetInfo(rawTarget) {
+  let cleaned = String(rawTarget || '').trim();
+  cleaned = cleaned.replace(/^the\s+/i, '').trim();
+  cleaned = cleaned.replace(/\bnote\s+pad\b/gi, 'notepad').replace(/\bchat\s+gpt\b/gi, 'chatgpt');
+  const low = cleaned.toLowerCase();
+
+  if (!low || low === 'active_window' || low === 'current window' || low === 'here') {
+    return { kind: 'active', id: 'active_window', displayName: 'Active Window', windowHints: [] };
+  }
+
+  if (['gpt', 'chatgpt', 'chat gpt', 'openai'].includes(low)) {
+    return {
+      kind: 'web',
+      id: 'chatgpt',
+      displayName: 'ChatGPT',
+      webUrl: 'https://chatgpt.com',
+      isAiWeb: true,
+      windowHints: ['ChatGPT'],
+    };
+  }
+  if (low === 'gemini' || low === 'bard' || low === 'google gemini') {
+    return {
+      kind: 'web',
+      id: 'gemini',
+      displayName: 'Google Gemini',
+      webUrl: 'https://gemini.google.com',
+      isAiWeb: true,
+      windowHints: ['Gemini'],
+    };
+  }
+  if (low === 'claude') {
+    return {
+      kind: 'web',
+      id: 'claude',
+      displayName: 'Claude',
+      webUrl: 'https://claude.ai',
+      isAiWeb: true,
+      windowHints: ['Claude'],
+    };
+  }
+
+  const mapped = TYPO_TARGETS[low] || low;
+  const entry = APP_REGISTRY.find(
+    (a) => a.id === mapped || (a.aliases && a.aliases.includes(mapped))
+  );
+
+  if (entry) {
+    const hints = [entry.displayName, entry.id];
+    if (entry.id === 'notepad') hints.push('Untitled');
+    if (entry.id === 'vscode') hints.push('Visual Studio Code');
+    return {
+      kind: entry.type === 'web' ? 'web' : 'app',
+      id: entry.id,
+      displayName: entry.displayName,
+      webUrl: entry.webUrl || entry.fallbackUrl || null,
+      isAiWeb: ['chatgpt', 'gemini', 'claude', 'copilot'].includes(entry.id),
+      windowHints: hints,
+    };
+  }
+
+  // Explicit URL or website domain (e.g. docs.google.com, reddit.com, notion.so, http://...)
+  if (/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/[^\s]*)?$/i.test(cleaned)) {
+    const url = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    let host = cleaned.replace(/^https?:\/\//i, '').split('/')[0];
+    const parts = host.split('.').filter((p) => p !== 'www');
+    const rootHint = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+    const extraHints = [host];
+    if (rootHint && rootHint.length >= 2) extraHints.push(rootHint);
+    if (host.includes('docs.google')) extraHints.push('Google Docs');
+    if (host.includes('mail.google')) extraHints.push('Gmail');
+    if (host.includes('notion.')) extraHints.push('Notion');
+    return {
+      kind: 'url',
+      id: host,
+      displayName: host,
+      webUrl: url,
+      isAiWeb: /chatgpt|openai|gemini|claude|perplexity/i.test(host),
+      windowHints: extraHints,
+    };
+  }
+
+  return {
+    kind: 'window',
+    id: mapped,
+    displayName: cleaned,
+    webUrl: null,
+    isAiWeb: /gpt|gemini|claude/i.test(mapped),
+    windowHints: [cleaned],
+  };
+}
+
+/**
+ * Win32 C# helper embedded into STA PowerShell so window enumeration, class matching
+ * (e.g. `Notepad` class), thread focus attach, and SendInput Ctrl+V/Ctrl+C/Enter
+ * execute cleanly without external Python or native addons.
+ */
+const WIN32_CSHARP_TYPE = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class VertexWin32 {
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const int SW_RESTORE = 9;
+    public const int SW_SHOW = 5;
+
+    public static IntPtr FindWindowByHints(string[] hints) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hWnd, lParam) => {
+            if (!IsWindowVisible(hWnd)) return true;
+            StringBuilder sbTitle = new StringBuilder(512);
+            GetWindowText(hWnd, sbTitle, 512);
+            string title = sbTitle.ToString();
+            StringBuilder sbClass = new StringBuilder(128);
+            GetClassName(hWnd, sbClass, 128);
+            string cls = sbClass.ToString();
+            if (string.IsNullOrWhiteSpace(title) && cls != "Notepad") return true;
+
+            foreach (string h in hints) {
+                if (string.IsNullOrWhiteSpace(h)) continue;
+                string hl = h.Trim().ToLowerInvariant();
+                if (hl == "notepad" && cls.Equals("Notepad", StringComparison.OrdinalIgnoreCase)) {
+                    found = hWnd;
+                    return false;
+                }
+                if (title.ToLowerInvariant().Contains(hl)) {
+                    found = hWnd;
+                    return false;
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static bool FocusHwnd(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return false;
+        if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+        else ShowWindow(hWnd, SW_SHOW);
+
+        IntPtr fg = GetForegroundWindow();
+        uint pidFg;
+        uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pidFg) : 0;
+        uint pidTgt;
+        uint tgtThread = GetWindowThreadProcessId(hWnd, out pidTgt);
+        uint curThread = GetCurrentThreadId();
+
+        bool attachedFg = false;
+        bool attachedTgt = false;
+        try {
+            if (fgThread != 0 && fgThread != curThread) attachedFg = AttachThreadInput(curThread, fgThread, true);
+            if (tgtThread != 0 && tgtThread != curThread) attachedTgt = AttachThreadInput(curThread, tgtThread, true);
+            BringWindowToTop(hWnd);
+            SetForegroundWindow(hWnd);
+        } finally {
+            if (attachedTgt) AttachThreadInput(curThread, tgtThread, false);
+            if (attachedFg) AttachThreadInput(curThread, fgThread, false);
+        }
+        return GetForegroundWindow() == hWnd || true;
+    }
+
+    public static void SendCtrlKey(byte vk) {
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(25);
+        keybd_event(vk, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(25);
+        keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(25);
+        keybd_event(0x11, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+
+    public static void PressEnter() {
+        keybd_event(0x0D, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(25);
+        keybd_event(0x0D, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+}
+"@
+`;
+
+async function focusWindowByHints(hints, maxAttempts = 12, intervalMs = 250) {
+  const hintArrayPs = hints
+    .filter(Boolean)
+    .map((h) => `'${escapePsSingle(h)}'`)
+    .join(',');
+  if (!hintArrayPs) return true;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const script = `
+${WIN32_CSHARP_TYPE}
+$hWnd = [VertexWin32]::FindWindowByHints(@(${hintArrayPs}))
+if ($hWnd -ne [IntPtr]::Zero) {
+  [void][VertexWin32]::FocusHwnd($hWnd)
+  Write-Output 'FOCUSED'
+} else {
+  Write-Output 'NOT_FOUND'
+}
+`;
+    const res = await runPowerShellEncodedSta(script, 6000);
+    if (res.ok && res.stdout.includes('FOCUSED')) {
+      return true;
+    }
+    if (attempt < maxAttempts - 1) {
+      await sleep(intervalMs);
+    }
+  }
+  return false;
+}
+
+/**
+ * Ensures target (native app, web app, or explicit domain URL) is open and focused.
+ */
+async function ensureTargetFocused(targetInfo) {
+  if (!targetInfo || targetInfo.kind === 'active') return true;
+
+  let focused = await focusWindowByHints(targetInfo.windowHints, 2, 200);
+  if (focused) return true;
+
+  if (targetInfo.kind === 'app' || targetInfo.kind === 'web') {
+    await launchApp(targetInfo.id);
+    await sleep(targetInfo.kind === 'web' ? 2200 : 1200);
+    focused = await focusWindowByHints(targetInfo.windowHints, 12, 250);
+    return focused;
+  }
+
+  if (targetInfo.kind === 'url' && targetInfo.webUrl) {
+    await launchApp('chrome', {});
+    // Also open explicit URL directly via ShellExecute
+    await runPowerShellEncodedSta(
+      `Start-Process '${escapePsSingle(targetInfo.webUrl)}'`,
+      4000
+    );
+    await sleep(2400);
+    focused = await focusWindowByHints(targetInfo.windowHints, 10, 250);
+    return focused;
+  }
+
+  return false;
+}
+
+/**
+ * Types or pastes UTF-8 text safely via clipboard + Win32 Ctrl+V into targetInfo.
+ */
+async function pasteTextToTarget(targetInfo, text, options = {}) {
+  const { pressEnter = false, pasteExistingClipboard = false } = options;
+  await ensureTargetFocused(targetInfo);
+  await sleep(180);
+
+  const hintArrayPs = (targetInfo && targetInfo.windowHints ? targetInfo.windowHints : [])
+    .filter(Boolean)
+    .map((h) => `'${escapePsSingle(h)}'`)
+    .join(',');
+
+  const textB64 = pasteExistingClipboard ? '' : toBase64Utf8(text || '');
+  const script = `
+Add-Type -AssemblyName System.Windows.Forms
+${WIN32_CSHARP_TYPE}
+${
+  hintArrayPs
+    ? `$h = [VertexWin32]::FindWindowByHints(@(${hintArrayPs}))\nif ($h -ne [IntPtr]::Zero) { [void][VertexWin32]::FocusHwnd($h); Start-Sleep -Milliseconds 140 }`
+    : ''
+}
+${
+  pasteExistingClipboard
+    ? ''
+    : `$bytes = [System.Convert]::FromBase64String('${textB64}')\n$txt = [System.Text.Encoding]::UTF8.GetString($bytes)\nif ($txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt) }`
+}
+Start-Sleep -Milliseconds 90
+[VertexWin32]::SendCtrlKey(0x56)
+${pressEnter ? 'Start-Sleep -Milliseconds 280\n[VertexWin32]::PressEnter()' : ''}
+Write-Output 'PASTED'
+`;
+  const res = await runPowerShellEncodedSta(script, 9000);
+  return res.ok && res.stdout.includes('PASTED');
+}
+
+/**
+ * Copies selection (or full AI chat output cleaned of sidebar/footer chrome) from srcInfo.
+ */
+async function copyFromTarget(srcInfo, options = {}) {
+  const { isAiCapture = false, promptSent = '' } = options;
+  await ensureTargetFocused(srcInfo);
+  await sleep(220);
+
+  const hintArrayPs = (srcInfo && srcInfo.windowHints ? srcInfo.windowHints : [])
+    .filter(Boolean)
+    .map((h) => `'${escapePsSingle(h)}'`)
+    .join(',');
+
+  const script = `
+Add-Type -AssemblyName System.Windows.Forms
+${WIN32_CSHARP_TYPE}
+${
+  hintArrayPs
+    ? `$h = [VertexWin32]::FindWindowByHints(@(${hintArrayPs}))\nif ($h -ne [IntPtr]::Zero) { [void][VertexWin32]::FocusHwnd($h); Start-Sleep -Milliseconds 180 }`
+    : ''
+}
+$prev = ''
+try { $prev = [System.Windows.Forms.Clipboard]::GetText() } catch {}
+try { [System.Windows.Forms.Clipboard]::Clear() } catch {}
+Start-Sleep -Milliseconds 60
+${isAiCapture ? '[VertexWin32]::SendCtrlKey(0x41)\nStart-Sleep -Milliseconds 150\n' : ''}[VertexWin32]::SendCtrlKey(0x43)
+Start-Sleep -Milliseconds 220
+$copied = ''
+try { $copied = [System.Windows.Forms.Clipboard]::GetText() } catch {}
+if ([string]::IsNullOrWhiteSpace($copied)) {
+  [VertexWin32]::SendCtrlKey(0x41)
+  Start-Sleep -Milliseconds 150
+  [VertexWin32]::SendCtrlKey(0x43)
+  Start-Sleep -Milliseconds 220
+  try { $copied = [System.Windows.Forms.Clipboard]::GetText() } catch {}
+}
+if ([string]::IsNullOrWhiteSpace($copied) -and -not [string]::IsNullOrWhiteSpace($prev)) {
+  $copied = $prev
+  try { [System.Windows.Forms.Clipboard]::SetText($copied) } catch {}
+}
+[System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$copied))
+`;
+  const res = await runPowerShellEncodedSta(script, 9000);
+  let text = '';
+  if (res.ok && res.stdout) {
+    try {
+      text = Buffer.from(res.stdout.split(/\r?\n/).pop().trim(), 'base64').toString('utf8');
+    } catch {
+      text = '';
+    }
+  }
+
+  if (text && (isAiCapture || (srcInfo && srcInfo.isAiWeb))) {
+    text = cleanAiCapturedText(text, promptSent);
+    const b64 = toBase64Utf8(text);
+    await runPowerShellEncodedSta(
+      `Add-Type -AssemblyName System.Windows.Forms\n$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}'))\nif ($t.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($t) }`,
+      4000
+    );
+  }
+
+  return { ok: Boolean(text), text };
+}
+
+function cleanAiCapturedText(rawText, promptSent) {
+  let text = String(rawText || '').trim();
+  if (promptSent && text.includes(promptSent)) {
+    text = text.split(promptSent).pop().trim();
+  }
+  const splitFooter = text.split(
+    /\r?\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini))\b/i
+  );
+  return (splitFooter[0] || text).trim();
+}
+
+function resolveSampleOrLiteralText(rawContent) {
+  const trimmed = String(rawContent || '').trim();
+  if (
+    /^(?:an?\s+)?(?:few\s+lines|something|anything|a\s+(?:short\s+)?note|some\s+text)(?:\s+(?:on\s+yo?ur\s+own|for\s+me|yourself))?$/i.test(
+      trimmed
+    )
+  ) {
+    return DEFAULT_TYPED_SAMPLE;
+  }
+  return trimmed;
+}
+
+/**
+ * Splits compound commands (";", "then", "and <verb>") unless the command is an
+ * atomic paired flow ("open X and type Y", "copy from X and paste at Y", "ask AI ... and paste at Y").
+ */
+function splitCompoundClauses(normalizedText) {
+  // Check atomic flows first so we don't prematurely tear them apart
+  if (/^(?:please\s+)?(?:open|launch|start|run)\s+.+?\s+and\s+(?:type|write|enter)\s+.+$/i.test(normalizedText)) {
+    return [normalizedText];
+  }
+  if (/^copy\s+(?:(?:from|of)\s+.+?\s+)?and\s+paste\s+(?:(?:it\s+)?(?:in|into|to|at|on)\s+.+)?$/i.test(normalizedText)) {
+    return [normalizedText];
+  }
+  if (/^(?:ask|tell|prompt)\s+(?:chatgpt|gpt|gemini|claude)\b.+$/i.test(normalizedText)) {
+    return [normalizedText];
+  }
+
+  const rawParts = normalizedText
+    .split(
+      /\s*(?:;|&&|\bthen\b|\bafter\s+that\b|\bnext\b|,(?=\s*(?:open|launch|start|play|search|type|write|enter|ask|copy|paste|visit|go|close)\b)|\band\s+(?=(?:open|launch|start|run|play|search|find|ask|tell|prompt|go|visit|navigate|copy|paste|close|type|write|enter|notepad|calculator|chrome|edge|paint|vscode|youtube|spotify|whatsapp|gmail)\b))/i
+    )
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  // Merge adjacent ["open notepad", "type hello"] into one atomic open+type clause
+  const merged = [];
+  for (let i = 0; i < rawParts.length; i += 1) {
+    const cur = rawParts[i];
+    const nxt = rawParts[i + 1];
+    if (
+      nxt &&
+      /^(?:open|launch|start)\s+([a-z0-9_.\s-]+)$/i.test(cur) &&
+      /^(?:type|write|enter)\s+(.+)$/i.test(nxt) &&
+      !/\s+(?:in|into|inside|at)\s+/i.test(nxt)
+    ) {
+      merged.push(`${cur} and ${nxt}`);
+      i += 1;
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
+async function executeSingleClause(clause) {
+  const text = clause.trim();
+
+  // 1. Open app and type text: "open notepad and type ho"
+  const openTypeMatch = text.match(
+    /^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run)\s+([a-z0-9_.\-/: ]+?)\s+and\s+(?:type|write|enter)\s+(.+)$/i
+  );
+  if (openTypeMatch) {
+    const targetInfo = resolveTargetInfo(openTypeMatch[1]);
+    const content = resolveSampleOrLiteralText(openTypeMatch[2]);
+    await ensureTargetFocused(targetInfo);
+    if (targetInfo.kind === 'app') await sleep(900);
+    const ok = await pasteTextToTarget(targetInfo, content, { pressEnter: false });
+    return {
+      success: ok,
+      displayName: targetInfo.displayName,
+      message: ok
+        ? `Opened ${targetInfo.displayName} and typed "${content.slice(0, 60)}".`
+        : `Opened ${targetInfo.displayName}, but could not verify typing.`,
+    };
+  }
+
+  // 2. Ask GPT/Gemini/Claude [... and paste in/into/to/at <dest>]
+  const askMatch = text.match(
+    /^(?:(?:please|can you|could you)\s+)?(?:ask|tell|prompt)\s+(?:the\s+)?(chatgpt|gpt|gemini|claude)\s+(?:to\s+)?(.+)$/i
+  );
+  if (askMatch) {
+    const aiInfo = resolveTargetInfo(askMatch[1]);
+    let promptBody = askMatch[2].trim();
+    let destTarget = null;
+    const pasteChain = promptBody.match(
+      /\s+and\s+paste\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-z0-9_.\-/: ]+)$/i
+    );
+    if (pasteChain) {
+      destTarget = resolveTargetInfo(pasteChain[1]);
+      promptBody = promptBody.slice(0, pasteChain.index).trim();
+    }
+
+    await ensureTargetFocused(aiInfo);
+    await sleep(1500);
+    const typedOk = await pasteTextToTarget(aiInfo, promptBody, { pressEnter: true });
+    if (!typedOk) {
+      return {
+        success: false,
+        displayName: aiInfo.displayName,
+        error: `Could not submit prompt to ${aiInfo.displayName}.`,
+      };
+    }
+
+    if (destTarget) {
+      // Wait for initial response streaming, capture, then paste into destination
+      await sleep(6500);
+      const cap = await copyFromTarget(aiInfo, { isAiCapture: true, promptSent: promptBody });
+      const pastedOk = await pasteTextToTarget(destTarget, cap.text || '', {
+        pasteExistingClipboard: !cap.text,
+      });
+      return {
+        success: pastedOk,
+        displayName: `${aiInfo.displayName} → ${destTarget.displayName}`,
+        message: pastedOk
+          ? `Asked ${aiInfo.displayName}, copied response, and pasted into ${destTarget.displayName}.`
+          : `Asked ${aiInfo.displayName}, but pasting into ${destTarget.displayName} failed.`,
+      };
+    }
+
+    return {
+      success: true,
+      displayName: aiInfo.displayName,
+      message: `Sent "${promptBody.slice(0, 60)}" to ${aiInfo.displayName}.`,
+    };
+  }
+
+  // 3. Cross-app / cross-website copy & paste: "copy from gpt and paste at notepad" / "paste at reddit.com"
+  const copyPasteMatch = text.match(
+    /^copy(?:\s+(?:from|of)\s+([a-z0-9_.\-/: ]+?))?\s+and\s+paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-z0-9_.\-/: ]+))?$/i
+  );
+  if (copyPasteMatch) {
+    const srcInfo = resolveTargetInfo(copyPasteMatch[1] || 'active_window');
+    const dstInfo = resolveTargetInfo(copyPasteMatch[2] || 'active_window');
+    const copied = await copyFromTarget(srcInfo, { isAiCapture: Boolean(srcInfo.isAiWeb) });
+    if (!copied.ok) {
+      return {
+        success: false,
+        displayName: `${srcInfo.displayName} → ${dstInfo.displayName}`,
+        error: `Could not copy text from ${srcInfo.displayName}. Highlight text or generate a reply first.`,
+      };
+    }
+    const pastedOk = await pasteTextToTarget(dstInfo, copied.text);
+    return {
+      success: pastedOk,
+      displayName: `${srcInfo.displayName} → ${dstInfo.displayName}`,
+      message: pastedOk
+        ? `Copied from ${srcInfo.displayName} and pasted into ${dstInfo.displayName}.`
+        : `Copied from ${srcInfo.displayName}, but paste into ${dstInfo.displayName} failed.`,
+    };
+  }
+
+  // 4. Standalone copy
+  if (/^copy(?:\s+(?:this|text|selection))?$/i.test(text)) {
+    const copied = await copyFromTarget(resolveTargetInfo('active_window'));
+    return {
+      success: copied.ok,
+      displayName: 'Clipboard Copy',
+      message: copied.ok ? `Copied ${copied.text.length} characters to clipboard.` : 'No selected text found to copy.',
+      error: copied.ok ? undefined : 'No selected text found to copy.',
+    };
+  }
+
+  // 5. Standalone paste [in|into|to|at|on <dest>]
+  const pasteOnly = text.match(/^paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-z0-9_.\-/: ]+))?$/i);
+  if (pasteOnly) {
+    const dstInfo = resolveTargetInfo(pasteOnly[1] || 'active_window');
+    const pastedOk = await pasteTextToTarget(dstInfo, '', { pasteExistingClipboard: true });
+    return {
+      success: pastedOk,
+      displayName: dstInfo.displayName,
+      message: pastedOk ? `Pasted clipboard content into ${dstInfo.displayName}.` : `Failed to paste into ${dstInfo.displayName}.`,
+    };
+  }
+
+  // 6. Standalone type / write [in|into|inside|at <dest>]
+  const typeOnly = text.match(/^(?:(?:please|can you|could you)\s+)?(?:type|write|enter)\s+(.+)$/i);
+  if (typeOnly) {
+    let content = typeOnly[1].trim();
+    let dstInfo = resolveTargetInfo('active_window');
+    const inTarget = content.match(/^(.+?)\s+(?:in|into|inside|at)\s+([a-z0-9_.\-/: ]+)$/i);
+    if (inTarget) {
+      const cand = resolveTargetInfo(inTarget[2]);
+      if (cand.kind === 'app' || cand.kind === 'web' || cand.kind === 'url') {
+        content = inTarget[1].trim();
+        dstInfo = cand;
+      }
+    }
+    const finalContent = resolveSampleOrLiteralText(content);
+    const ok = await pasteTextToTarget(dstInfo, finalContent, { pressEnter: false });
+    return {
+      success: ok,
+      displayName: dstInfo.displayName,
+      message: ok ? `Typed "${finalContent.slice(0, 60)}" into ${dstInfo.displayName}.` : `Failed to type into ${dstInfo.displayName}.`,
+    };
+  }
+
+  // 7. Generic open / launch / play / visit / fallback clause -> launchApp
+  const openClean = text
+    .replace(/^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run|go\s+to|visit|navigate\s+to)\s+/i, '')
+    .trim();
+
+  const playMatch = openClean.match(/^play\s+(.+?)(?:\s+on\s+(youtube|yt|spotify))?$/i);
+  if (playMatch) {
+    const svc = (playMatch[2] || 'youtube').toLowerCase() === 'spotify' ? 'spotify' : 'youtube';
+    const res = await launchApp(svc, { query: playMatch[1].trim() });
+    return {
+      success: res.success,
+      displayName: res.displayName,
+      message: `Opened ${res.displayName}.`,
+      error: res.error,
+    };
+  }
+
+  const targetInfo = resolveTargetInfo(openClean);
+  if (targetInfo.kind === 'url' && targetInfo.webUrl) {
+    await runPowerShellEncodedSta(`Start-Process '${escapePsSingle(targetInfo.webUrl)}'`, 4000);
+    return {
+      success: true,
+      displayName: targetInfo.displayName,
+      message: `Opened ${targetInfo.webUrl} in browser.`,
+    };
+  }
+
+  const launchRes = await launchApp(targetInfo.kind === 'window' ? openClean : targetInfo.id);
+  return {
+    success: launchRes.success,
+    displayName: launchRes.displayName,
+    message: launchRes.success ? `Opened ${launchRes.displayName}.` : launchRes.error,
+    error: launchRes.error,
+  };
+}
+
+/**
+ * Main entry point invoked when Python port-8000 backend is offline or unavailable.
+ */
+async function executeLocalAutomation(rawText) {
+  const normalized = normalizeCommandTypos(rawText);
+  const clauses = splitCompoundClauses(normalized);
+
+  const results = [];
+  for (let i = 0; i < clauses.length; i += 1) {
+    const r = await executeSingleClause(clauses[i]);
+    results.push(r);
+    if (!r.success && clauses.length === 1) break;
+    if (i < clauses.length - 1) await sleep(350);
+  }
+
+  const allSucceeded = results.length > 0 && results.every((r) => r.success);
+  const anySucceeded = results.some((r) => r.success);
+  const combinedDisplay = results.map((r) => r.displayName).filter(Boolean).join(' + ') || rawText;
+  const summaryMessages = results.map((r) => r.message || r.error).filter(Boolean);
+
+  return {
+    success: allSucceeded || anySucceeded,
+    verified: allSucceeded,
+    displayName: combinedDisplay,
+    mode: 'real',
+    normalizedCommand: normalized,
+    explanation: summaryMessages.join(' ') || `Completed ${combinedDisplay}.`,
+    error: allSucceeded ? undefined : summaryMessages.join(' '),
+  };
+}
+
+module.exports = {
+  normalizeCommandTypos,
+  resolveTargetInfo,
+  splitCompoundClauses,
+  executeLocalAutomation,
+};

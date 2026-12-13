@@ -403,10 +403,33 @@ class TaskPlanner:
         "psate": "paste",
         "paset": "paste",
         "patse": "paste",
+        "pste": "paste",
         "coyp": "copy",
         "cpoy": "copy",
+        "coopy": "copy",
         "clsoe": "close",
         "colse": "close",
+        "vist": "visit",
+        "vsit": "visit",
+    }
+
+    _TYPO_TARGETS = {
+        "notpad": "notepad",
+        "notepd": "notepad",
+        "noteapd": "notepad",
+        "notepda": "notepad",
+        "calclator": "calculator",
+        "calculater": "calculator",
+        "caluclator": "calculator",
+        "youtbe": "youtube",
+        "yuotube": "youtube",
+        "yotube": "youtube",
+        "chorme": "chrome",
+        "chrone": "chrome",
+        "whastapp": "whatsapp",
+        "whatapp": "whatsapp",
+        "gamil": "gmail",
+        "gmal": "gmail",
     }
 
     _PAYLOAD_VERBS = {"type", "write", "enter", "ask", "tell", "prompt"}
@@ -424,8 +447,12 @@ class TaskPlanner:
         out: list[str] = []
         in_payload = False
         expect_verb = True
+        skip_next = False
 
         for idx, tok in enumerate(tokens):
+            if skip_next:
+                skip_next = False
+                continue
             if not tok:
                 continue
             trailing = ""
@@ -435,6 +462,21 @@ class TaskPlanner:
                 core = core[:-1]
 
             low = core.lower()
+
+            # Merge two-word aliases ("note pad", "chat gpt") outside text payloads
+            if not in_payload and idx + 1 < len(tokens):
+                nxt_tok = tokens[idx + 1]
+                nxt_trailing = ""
+                nxt_core = nxt_tok
+                while nxt_core and nxt_core[-1] in ",;":
+                    nxt_trailing = nxt_core[-1] + nxt_trailing
+                    nxt_core = nxt_core[:-1]
+                pair = f"{low} {nxt_core.lower()}"
+                if pair in {"note pad", "chat gpt", "you tube", "whats app"}:
+                    core = pair.replace(" ", "")
+                    low = core
+                    trailing = nxt_trailing
+                    skip_next = True
 
             # Allow breaking out of payload only when followed by another action clause
             if in_payload and low in {"and", "adn", "nad", "then", "thne", "tehn"}:
@@ -451,6 +493,10 @@ class TaskPlanner:
                     expect_verb = True
                 elif expect_verb and low in cls._TYPO_VERBS:
                     core = cls._TYPO_VERBS[low]
+                    low = core
+                    expect_verb = False
+                elif low in cls._TYPO_TARGETS:
+                    core = cls._TYPO_TARGETS[low]
                     low = core
                     expect_verb = False
                 elif low in {"and", "then", "next", "&"} or trailing.startswith((",", ";")):
@@ -978,10 +1024,10 @@ class TaskPlanner:
         else:
             ai_id, ai_display = "chatgpt", "ChatGPT"
 
-        # Optional chained paste destination: "... and paste in notepad"
+        # Optional chained paste destination: "... and paste in/into/to/at <app or website>"
         dest_app = None
         paste_match = re.search(
-            r"\s+and\s+paste\s+(?:it\s+)?(?:in|into|to)\s+([a-zA-Z0-9_\s]+)$",
+            r"\s+and\s+paste\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-zA-Z0-9_.\-/: ]+)$",
             prompt,
             re.IGNORECASE,
         )
@@ -1164,15 +1210,15 @@ class TaskPlanner:
 
     def _try_human_utility_plan(self, text: str) -> Optional[PlannerResponse]:
         """Handle everyday copy/paste, hotkey, and direct URL navigation commands."""
-        # 1. Cross-app copy & paste: "copy from <app1> and paste in <app2>"
+        # 1. Cross-app or website copy & paste: "copy from <app1> and paste in/into/to/at <app2|website>"
         cp_match = re.match(
-            r"^copy\s+(?:from\s+([a-zA-Z0-9_\s]+?)\s+)?and\s+paste\s+(?:in|into|to)\s+([a-zA-Z0-9_\s]+)$",
+            r"^copy\s+(?:(?:from|of)\s+([a-zA-Z0-9_.\-/: ]+?)\s+)?and\s+paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-zA-Z0-9_.\-/: ]+))?$",
             text,
             re.IGNORECASE,
         )
         if cp_match:
             src = (cp_match.group(1) or "active_window").strip()
-            dst = cp_match.group(2).strip()
+            dst = (cp_match.group(2) or "active_window").strip()
             steps = [
                 PlanStep(
                     step_id=1,
@@ -1218,7 +1264,7 @@ class TaskPlanner:
             )
 
         paste_only = re.match(
-            r"^paste(?:\s+(?:in|into|to)\s+([a-zA-Z0-9_\s]+))?$",
+            r"^paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-zA-Z0-9_.\-/: ]+))?$",
             text,
             re.IGNORECASE,
         )
@@ -1251,13 +1297,16 @@ class TaskPlanner:
             raw_body = type_only.group(1).strip()
             target_win = "active_window"
             typed_text = raw_body
-            dest_match = re.match(r"^(.+?)\s+(?:in|into|inside)\s+([a-zA-Z0-9_\s]+)$", raw_body, re.IGNORECASE)
+            dest_match = re.match(r"^(.+?)\s+(?:in|into|inside|at)\s+([a-zA-Z0-9_.\-/: ]+)$", raw_body, re.IGNORECASE)
             if dest_match:
                 cand_app = dest_match.group(2).strip()
                 res_s, rec, _ = self._resolve_application(cand_app)
                 if res_s == "resolved" and rec is not None:
                     typed_text = dest_match.group(1).strip()
                     target_win = rec.display_name
+                elif re.match(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s]*)?$", cand_app, re.IGNORECASE):
+                    typed_text = dest_match.group(1).strip()
+                    target_win = cand_app
             if re.match(
                 r"^(?:an?\s+)?(?:few\s+lines|something|anything|a\s+(?:short\s+)?note|some\s+text)(?:\s+(?:on\s+yo?ur\s+own|for\s+me|yourself))?$",
                 typed_text,

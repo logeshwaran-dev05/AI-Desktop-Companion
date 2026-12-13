@@ -6,6 +6,7 @@ const https = require('https');
 const { spawn, execSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { launchApp, APP_REGISTRY, waitForProcess } = require('./appLauncher.cjs');
+const { executeLocalAutomation } = require('./localAutomation.cjs');
 const {
   resolveDestination,
   getStartButtonCoordinates,
@@ -1478,6 +1479,10 @@ ipcMain.handle('companion:wake-avatar', () => {
     }
   }
   return true;
+});
+
+ipcMain.handle('companion:execute-local-automation', async (_event, rawCommand) => {
+  return executeLocalAutomation(String(rawCommand || ''));
 });
 
 ipcMain.handle('companion:start-duration-watch', (_event, data = {}) => {

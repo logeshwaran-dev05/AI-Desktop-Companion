@@ -68,6 +68,11 @@ contextBridge.exposeInMainWorld('companionAPI', {
   },
 
   /**
+   * Local Win32 & Multi-Command Automation Fallback (runs when Python port 8000 is offline)
+   */
+  executeLocalAutomation: (rawCommand) => ipcRenderer.invoke('companion:execute-local-automation', rawCommand),
+
+  /**
    * Timed Media Alert & Extension Controls
    */
   startDurationWatch: (data) => ipcRenderer.invoke('companion:start-duration-watch', data),

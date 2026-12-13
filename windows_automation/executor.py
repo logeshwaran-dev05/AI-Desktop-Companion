@@ -306,23 +306,8 @@ class WindowsAutomationExecutor:
             if delay_before > 0:
                 time.sleep(min(delay_before, 10.0))
             if target_win and target_win not in {"active_window", ""}:
-                focused = focus_window_by_title(target_win)
-                if not focused:
-                    # Poll briefly in case newly launched WinUI app (e.g., Notepad) is still initializing
-                    for _ in range(12):
-                        time.sleep(0.25)
-                        focused = focus_window_by_title(target_win)
-                        if focused:
-                            break
-                if not focused:
-                    try:
-                        res = self.catalogue.resolve(target_win)
-                        if res.status == "resolved" and res.matched_record and res.matched_record.executable_path:
-                            os.startfile(res.matched_record.executable_path)
-                            time.sleep(2.0)
-                            focus_window_by_title(target_win)
-                    except Exception:
-                        pass
+                target_win = self._normalize_window_target(target_win)
+                self._focus_or_launch_target(target_win, poll_attempts=12, allow_launch=True)
                 time.sleep(0.15)
             text_to_type = params.get("text", "")
             press_enter = params.get("press_enter", True)
@@ -350,12 +335,23 @@ class WindowsAutomationExecutor:
             )
 
         if request.action_name in ("clipboard_copy", "copy_text"):
-            from windows_automation.gui_primitives import clipboard_copy, focus_window_by_title
-            target_win = request.target
+            from windows_automation.gui_primitives import clipboard_copy, press_hotkey, get_clipboard_text, set_clipboard_text
+            target_win = self._normalize_window_target(request.target or "")
             if target_win and target_win.lower() not in {"active_window", "", "clipboard"}:
-                focus_window_by_title(target_win)
+                self._focus_or_launch_target(target_win, poll_attempts=2, allow_launch=False)
                 time.sleep(0.15)
             copied = clipboard_copy()
+            is_ai_src = any(k in (target_win or "").lower() for k in ("chatgpt", "gemini", "claude", "copilot"))
+            if not copied and is_ai_src:
+                # If nothing was highlighted inside AI web tab, select & clean generated reply
+                press_hotkey("ctrl", "a")
+                time.sleep(0.15)
+                press_hotkey("ctrl", "c")
+                time.sleep(0.2)
+                raw_copied = get_clipboard_text() or ""
+                copied = self._clean_ai_captured_text(raw_copied)
+                if copied:
+                    set_clipboard_text(copied)
             evidence = VerificationEvidence(
                 verified=True,
                 method="clipboard_copy",
@@ -409,17 +405,8 @@ class WindowsAutomationExecutor:
             if delay_before > 0:
                 time.sleep(min(delay_before, 10.0))
             if target_win and target_win.lower() not in {"active_window", "", "clipboard"}:
-                focused = focus_window_by_title(target_win)
-                if not focused:
-                    # Auto-launch destination desktop app (e.g. Notepad) if not open yet
-                    try:
-                        res = self.catalogue.resolve(target_win)
-                        if res.status == "resolved" and res.matched_record and res.matched_record.executable_path:
-                            os.startfile(res.matched_record.executable_path)
-                            time.sleep(2.0)
-                            focus_window_by_title(target_win)
-                    except Exception:
-                        pass
+                target_win = self._normalize_window_target(target_win)
+                self._focus_or_launch_target(target_win, poll_attempts=4, allow_launch=True)
             text = params.get("text")
             clipboard_paste(target_app=target_win, text=text)
             evidence = VerificationEvidence(
@@ -562,16 +549,7 @@ class WindowsAutomationExecutor:
             raw_copied = get_clipboard_text() or ""
             # Extract generated reply after the user's prompt and strip trailing ChatGPT/Gemini UI chrome
             prompt_sent = (request.parameters or {}).get("prompt_sent") or (request.parameters or {}).get("prompt") or ""
-            captured_text = raw_copied.strip()
-            if prompt_sent and prompt_sent in captured_text:
-                captured_text = captured_text.split(prompt_sent, 1)[-1].strip()
-            import re as _re
-            captured_text = _re.split(
-                r"\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini))\b",
-                captured_text,
-                maxsplit=1,
-                flags=_re.IGNORECASE,
-            )[0].strip()
+            captured_text = self._clean_ai_captured_text(raw_copied, prompt_sent=prompt_sent)
             if captured_text:
                 set_clipboard_text(captured_text)
             evidence = VerificationEvidence(
@@ -1393,3 +1371,82 @@ class WindowsAutomationExecutor:
                 for key, meta in self._timer_metadata.items()
                 if key in self._active_timers and meta.get("status") == "scheduled"
             ]
+
+    @staticmethod
+    def _normalize_window_target(target: str) -> str:
+        """Map short conversational target aliases to canonical window title hints."""
+        clean = (target or "").strip()
+        low = clean.lower()
+        aliases = {
+            "gpt": "ChatGPT",
+            "chat gpt": "ChatGPT",
+            "note pad": "Notepad",
+            "notpad": "Notepad",
+            "yt": "YouTube",
+        }
+        return aliases.get(low, clean)
+
+    @staticmethod
+    def _clean_ai_captured_text(raw_text: str, prompt_sent: str = "") -> str:
+        """Strip echoed prompt prefix and ChatGPT/Gemini/Claude footer chrome."""
+        import re as _re
+        text = (raw_text or "").strip()
+        if prompt_sent and prompt_sent in text:
+            text = text.split(prompt_sent, 1)[-1].strip()
+        return _re.split(
+            r"\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini))\b",
+            text,
+            maxsplit=1,
+            flags=_re.IGNORECASE,
+        )[0].strip()
+
+    def _focus_or_launch_target(
+        self,
+        target_win: str,
+        poll_attempts: int = 4,
+        allow_launch: bool = True,
+    ) -> bool:
+        """Focus target window, or auto-launch native app / web app / website URL when missing."""
+        import re as _re
+        from windows_automation.gui_primitives import focus_window_by_title
+
+        hint = target_win
+        if "." in target_win and not " " in target_win:
+            host = _re.sub(r"^https?://", "", target_win, flags=_re.IGNORECASE).split("/")[0]
+            parts = [p for p in host.split(".") if p and p.lower() != "www"]
+            hint = parts[-2] if len(parts) >= 2 else host
+
+        if focus_window_by_title(target_win) or (hint != target_win and focus_window_by_title(hint)):
+            return True
+
+        for _ in range(poll_attempts):
+            time.sleep(0.25)
+            if focus_window_by_title(target_win) or (hint != target_win and focus_window_by_title(hint)):
+                return True
+
+        if not allow_launch:
+            return False
+
+        try:
+            res = self.catalogue.resolve(target_win)
+            if res.status == "resolved" and res.matched_record:
+                rec = res.matched_record
+                if rec.executable_path:
+                    os.startfile(rec.executable_path)
+                    time.sleep(2.0)
+                    return focus_window_by_title(target_win)
+                web_url = getattr(rec, "web_url", None)
+                if web_url:
+                    self._open_url(web_url)
+                    time.sleep(2.2)
+                    return focus_window_by_title(rec.display_name)
+        except Exception:
+            pass
+
+        if _re.match(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s]*)?$", target_win, _re.IGNORECASE):
+            url = target_win if target_win.lower().startswith(("http://", "https://")) else f"https://{target_win}"
+            self._open_url(url)
+            time.sleep(2.2)
+            return focus_window_by_title(hint)
+
+        return False

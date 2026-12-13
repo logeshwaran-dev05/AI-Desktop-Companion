@@ -751,6 +751,11 @@ export default function App() {
 
     const typoPreCheck = rawText
       .trim()
+      .replace(/\bnote\s+pad\b/gi, 'notepad')
+      .replace(/\bchat\s+gpt\b/gi, 'chatgpt')
+      .replace(/\byou\s+tube\b/gi, 'youtube')
+      .replace(/\bwhats\s+app\b/gi, 'whatsapp')
+      .replace(/\b(?:notpad|notepd|noteapd|notepda)\b/gi, 'notepad')
       .replace(/\b(?:adn|nad|abd)\b/gi, 'and')
       .replace(/\b(?:thne|tehn)\b/gi, 'then')
       .replace(/\b(?:opne|opn|oepn|opem)\b/gi, 'open')
@@ -759,8 +764,9 @@ export default function App() {
       .replace(/\b(?:serch|saerch|seach)\b/gi, 'search')
       .replace(/\b(?:paly|plya)\b/gi, 'play')
       .replace(/\b(?:aks|sak)\b/gi, 'ask')
-      .replace(/\b(?:psate|paset)\b/gi, 'paste')
-      .replace(/\b(?:coyp|cpoy)\b/gi, 'copy')
+      .replace(/\b(?:psate|paset|patse|pste)\b/gi, 'paste')
+      .replace(/\b(?:coyp|cpoy|coopy)\b/gi, 'copy')
+      .replace(/\b(?:vist|vsit)\b/gi, 'visit')
 
     const isMultiClause =
       !specificChoice &&
@@ -768,18 +774,69 @@ export default function App() {
         typoPreCheck
       ))
 
+    const shouldRunLocalFallback =
+      !specificChoice &&
+      (isMultiClause || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate)\b/i.test(typoPreCheck))
+
     const isHumanActivityCmd =
       !specificChoice &&
       (isMultiClause ||
-        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
           typoPreCheck
         ))
 
     if (isHumanActivityCmd) {
+      const normalizedCmd = /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(rawText.trim())
+        ? `send an email to ${rawText.trim()}`
+        : rawText.trim()
+
+      const runElectronLocalFallback = async (reason?: string) => {
+        if (!shouldRunLocalFallback) return
+        if (window.companionAPI?.executeLocalAutomation) {
+          try {
+            const localRes = await window.companionAPI.executeLocalAutomation(normalizedCmd)
+            taskResult = {
+              success: Boolean(localRes?.success),
+              verified: Boolean(localRes?.verified),
+              displayName: localRes?.displayName || displayName,
+              mode: 'real',
+              taskState: localRes?.success ? 'success' : 'failed',
+              executionMode: 'real',
+              error: localRes?.success ? undefined : localRes?.error || reason || 'Local automation could not complete the command.',
+              targetInfo: {
+                foundShortcut: Boolean(localRes?.success),
+                shortcutPath: null,
+                destination: { x: 0, y: 0 },
+                destinationType: 'taskbar-fallback',
+                explanation: localRes?.explanation || (localRes?.success ? `${localRes.displayName || displayName} completed.` : localRes?.error || reason || ''),
+              },
+            }
+            return
+          } catch (localErr) {
+            console.warn('[App] Local automation fallback failed:', localErr)
+          }
+        }
+        if (isMultiClause || shouldRunLocalFallback) {
+          taskResult = {
+            success: false,
+            verified: false,
+            displayName,
+            mode: 'real',
+            taskState: 'failed',
+            executionMode: 'real',
+            error: reason || 'Automation backend is unavailable to process this command.',
+            targetInfo: {
+              foundShortcut: false,
+              shortcutPath: null,
+              destination: { x: 0, y: 0 },
+              destinationType: 'taskbar-fallback',
+              explanation: reason || 'Automation backend is unavailable to process this command.',
+            },
+          }
+        }
+      }
+
       try {
-        const normalizedCmd = /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(rawText.trim())
-          ? `send an email to ${rawText.trim()}`
-          : rawText.trim()
         const fetchBackend = async () => {
           return fetch('http://127.0.0.1:8000/tasks/run', {
             method: 'POST',
@@ -795,8 +852,8 @@ export default function App() {
         try {
           backendResp = await fetchBackend()
         } catch {
-          // Wait briefly in case uvicorn is warming up or restarting after update
-          await new Promise((r) => setTimeout(r, 1800))
+          // Wait briefly in case uvicorn is warming up before falling back locally
+          await new Promise((r) => setTimeout(r, 400))
           backendResp = await fetchBackend()
         }
         if (backendResp.ok) {
@@ -840,42 +897,15 @@ export default function App() {
               voiceService.speakResponse(data.clarification_question)
             }
           } else if (data && (isMultiClause || (data.steps && data.steps.length > 1) || data.status === 'failed')) {
-            // Do not silently fall back to single-app Electron launch on failed multi-command / automation tasks
             const failMsg = data.error || data.message || 'Multi-step command execution failed.'
-            taskResult = {
-              success: false,
-              verified: false,
-              displayName: data.selected_application || displayName,
-              mode: 'real',
-              taskState: 'failed',
-              executionMode: 'real',
-              error: failMsg,
-            }
+            await runElectronLocalFallback(failMsg)
           }
-        } else if (isMultiClause) {
-          taskResult = {
-            success: false,
-            verified: false,
-            displayName,
-            mode: 'real',
-            taskState: 'failed',
-            executionMode: 'real',
-            error: `Automation backend returned HTTP ${backendResp.status} while processing multi-command request.`,
-          }
+        } else if (shouldRunLocalFallback) {
+          await runElectronLocalFallback(`Automation backend returned HTTP ${backendResp.status}.`)
         }
       } catch (backendErr) {
         console.warn('[App] Python multi-step backend unreachable:', backendErr)
-        if (isMultiClause) {
-          taskResult = {
-            success: false,
-            verified: false,
-            displayName,
-            mode: 'real',
-            taskState: 'failed',
-            executionMode: 'real',
-            error: 'Python automation backend on port 8000 is unreachable for multi-command processing.',
-          }
-        }
+        await runElectronLocalFallback('Python automation backend on port 8000 is unreachable.')
       }
     }
 
@@ -999,7 +1029,13 @@ export default function App() {
       setCurrentLaunchResult(result)
       setAvatarState('Success')
 
-      voiceService.speakResponse(`${taskResult.displayName} opened successfully.`)
+      const backendReply = taskResult.targetInfo?.destinationType === 'taskbar-fallback'
+        ? taskResult.targetInfo.explanation
+        : null
+      if (backendReply) {
+        setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: backendReply, time: timeStr }])
+      }
+      voiceService.speakResponse(backendReply || `${taskResult.displayName} opened successfully.`)
       setTasks((prev) => [...prev, { id: Date.now() + 2, title: rawText, status: 'Completed', time: timeStr, launchResult: result }])
 
       returnHomeTimerRef.current = setTimeout(() => {
@@ -1028,7 +1064,10 @@ export default function App() {
       setLaunchState('failed')
       setCurrentLaunchResult(result)
       setAvatarState('Error')
-      voiceService.speakResponse(`Could not open ${taskResult.displayName}.`)
+      if (!taskResult.targetInfo || taskResult.targetInfo.destinationType === 'taskbar-fallback') {
+        setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: `⚠️ ${failureReason}`, time: timeStr }])
+      }
+      voiceService.speakResponse(`Could not complete ${taskResult.displayName}.`)
 
       setTasks((prev) => [...prev, { id: Date.now() + 2, title: rawText, status: 'Failed', time: timeStr, launchResult: result }])
       returnHomeTimerRef.current = setTimeout(() => {
