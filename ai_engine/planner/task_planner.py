@@ -1001,21 +1001,29 @@ class TaskPlanner:
         - "ask chatgpt write a leave letter and paste in notepad"
         """
         ai_patterns = [
-            r"^(?:(?:please|can you|could you)\s+)?(?:open|launch|start)\s+(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+and\s+(?:ask|type|prompt|write|tell(?:\s+it)?(?:\s+to)?)\s+(.+)$",
-            r"^(?:(?:please|can you|could you)\s+)?(?:ask|tell|prompt)\s+(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+(?:to\s+)?(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|go\s+to|visit)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+and\s+(?:ask|type|prompt|write|enter|tell(?:\s+it)?(?:\s+to)?)\s+(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:ask|tell|prompt)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+(?:to\s+)?(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:type|write|enter|ask|search)\s+(?:in|into|on|at)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+(?:to\s+|about\s+|for\s+)?(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:type|write|draft|compose|generate|ask(?:\s+(?:about|for))?)\s+(.+?)\s+(?:in|into|on|using|from)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)((?:\s+(?:and|then)\s+.+)?)$",
         ]
         matched = None
-        for pat in ai_patterns:
+        matched_idx = -1
+        for idx, pat in enumerate(ai_patterns):
             m = re.match(pat, text, re.IGNORECASE)
             if m:
                 matched = m
+                matched_idx = idx
                 break
 
         if not matched:
             return None
 
-        raw_ai = matched.group(1).strip().lower()
-        prompt = matched.group(2).strip().rstrip("?.!")
+        if matched_idx == 3:
+            raw_ai = matched.group(2).strip().lower()
+            prompt = f"{matched.group(1).strip()} {(matched.group(3) or '').strip()}".strip().rstrip("?.!")
+        else:
+            raw_ai = matched.group(1).strip().lower()
+            prompt = matched.group(2).strip().rstrip("?.!")
 
         if "gemini" in raw_ai:
             ai_id, ai_display = "gemini", "Google Gemini"
@@ -1027,13 +1035,32 @@ class TaskPlanner:
         # Optional chained paste destination: "... and paste in/into/to/at <app or website>"
         dest_app = None
         paste_match = re.search(
-            r"\s+and\s+paste\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-zA-Z0-9_.\-/: ]+)$",
+            r"\s+(?:and|then)\s+(?:paste|put|send)\s+(?:it\s+)?(?:in|into|to|at|on|via)\s+([a-zA-Z0-9_.\-/: ]+?)(?:\s+like\b.*)?$",
             prompt,
             re.IGNORECASE,
         )
         if paste_match:
             dest_app = paste_match.group(1).strip()
+            if dest_app.lower() in {"mail", "email", "e-mail", "inbox", "mial", "emial", "gmal", "gamil"}:
+                dest_app = "Gmail"
             prompt = prompt[:paste_match.start()].strip()
+
+        # Strip intermediate "get info / get response / copy it" instructions before prompting AI
+        while True:
+            stripped = re.sub(
+                r"\s+(?:and|then)\s+(?:get\s+(?:the\s+)?(?:info|information|response|reply|output|text|answer|it)|copy(?:\s+(?:it|that|the\s+(?:response|reply|output|text|info)))?)\s*$",
+                "",
+                prompt,
+                flags=re.IGNORECASE,
+            ).strip()
+            if stripped == prompt:
+                break
+            prompt = stripped
+
+        prompt = re.sub(r"\bleve(?=\s+(?:mail|e-?mail|letter|application|request|note)\b)", "leave", prompt, flags=re.IGNORECASE)
+        if matched_idx == 3 and prompt and not re.match(r"^(?:write|draft|create|generate|explain|summarize|give|make|compose|list)\b", prompt, re.IGNORECASE):
+            prefix = "" if re.match(r"^(?:a|an|the|some|my)\b", prompt, re.IGNORECASE) else "a "
+            prompt = f"write {prefix}{prompt}"
 
         is_email_task = bool(re.search(r"\b(e-?mail|mail|gmail)\b", prompt, re.IGNORECASE))
         email_addr_match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", prompt)
@@ -1075,7 +1102,7 @@ class TaskPlanner:
                     target=ai_display,
                     depends_on=[2],
                     expected_outcome=f"Capture generated response from {ai_display}.",
-                    parameters={"delay_before_capture": 6.0},
+                    parameters={"delay_before_capture": 8.5, "prompt_sent": prompt},
                 )
             )
             steps.append(
@@ -1085,7 +1112,7 @@ class TaskPlanner:
                     target=dest_app,
                     depends_on=[3],
                     expected_outcome=f"Paste captured response into {dest_app}.",
-                    parameters={},
+                    parameters={"to": recipient_email} if (recipient_email and dest_app.lower() == "gmail") else {},
                 )
             )
         elif is_email_task:

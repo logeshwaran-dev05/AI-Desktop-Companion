@@ -1,10 +1,10 @@
 {
-  "version": "1.0.21",
+  "version": "1.0.22",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-12-13",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Added native Electron Win32 automation fallback for multi-command processing, typing & fast-typo repair (e.g. 'opne note pad adn teype hi'), cross-app & website copy/paste ('copy from gpt and paste at <site>'), and surfaced live Companion status bubbles in the floating chatbox."
+  "releaseNotes": "Added full end-to-end GPT-to-Gmail Compose workflow ('type in gpt write a leave mail and get info and paste in mail') with automatic subject/body extraction, ChatGPT ?q= prompt submission, chrome header cleanup, and natural-language phrasing support."
 }

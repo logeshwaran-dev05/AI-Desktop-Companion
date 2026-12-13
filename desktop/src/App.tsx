@@ -767,16 +767,19 @@ export default function App() {
       .replace(/\b(?:psate|paset|patse|pste)\b/gi, 'paste')
       .replace(/\b(?:coyp|cpoy|coopy)\b/gi, 'copy')
       .replace(/\b(?:vist|vsit)\b/gi, 'visit')
+      .replace(/\b(?:mial|emial)\b/gi, 'mail')
+      .replace(/\b(?:gmal|gamil)\b/gi, 'gmail')
+      .replace(/\bleve(?=\s+(?:mail|e-?mail|letter|application|request)\b)/gi, 'leave')
 
     const isMultiClause =
       !specificChoice &&
-      (/\b(?:and)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|copy|notepad|calc(?:ulator)?|chrome|edge|paint|code|vscode|youtube|spotify|whatsapp|gmail)\b|[;&]|(?:\bthen\b|\bafter\s+that\b|\bnext\b)|,\s*(?:open|launch|start|play|search|type|write|calc(?:ulator)?|notepad|chrome|paint)/i.test(
+      (/\b(?:and)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|copy|get\s+(?:the\s+)?info(?:rmation)?|notepad|calc(?:ulator)?|chrome|edge|paint|code|vscode|youtube|spotify|whatsapp|gmail|mail)\b|[;&]|(?:\bthen\b|\bafter\s+that\b|\bnext\b)|,\s*(?:open|launch|start|play|search|type|write|calc(?:ulator)?|notepad|chrome|paint)/i.test(
         typoPreCheck
       ))
 
     const shouldRunLocalFallback =
       !specificChoice &&
-      (isMultiClause || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate)\b/i.test(typoPreCheck))
+      (isMultiClause || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|gpt|chatgpt|gemini|claude|gmail)\b/i.test(typoPreCheck))
 
     const isHumanActivityCmd =
       !specificChoice &&

@@ -83,6 +83,10 @@ const TYPO_TARGETS = {
   whatapp: 'whatsapp',
   gamil: 'gmail',
   gmal: 'gmail',
+  mial: 'mail',
+  emial: 'email',
+  chagpt: 'chatgpt',
+  chatgtp: 'chatgpt',
 };
 
 const PAYLOAD_VERBS = new Set(['type', 'write', 'enter', 'ask', 'tell', 'prompt']);
@@ -579,11 +583,151 @@ function cleanAiCapturedText(rawText, promptSent) {
   let text = String(rawText || '').trim();
   if (promptSent && text.includes(promptSent)) {
     text = text.split(promptSent).pop().trim();
+  } else {
+    const youSaidParts = text.split(/\r?\n\s*You said:\s*/i);
+    if (youSaidParts.length > 1) {
+      text = youSaidParts.pop().trim();
+    }
   }
+  // Strip leading speaker/thinking badges copied by Ctrl+A in ChatGPT / Gemini / Claude
+  text = text
+    .replace(/^(?:ChatGPT|Gemini|Claude|Copilot)\s+said:?\s*/i, '')
+    .replace(/^Thought\s+for\s+[^\r\n]+\r?\n+/i, '')
+    .trim();
+
   const splitFooter = text.split(
-    /\r?\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini))\b/i
+    /\r?\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini)|Get\s+Plus|Tools\s*\r?\n)\b/i
   );
   return (splitFooter[0] || text).trim();
+}
+
+function extractEmailSubjectAndBody(rawBody, fallbackTopic) {
+  let body = String(rawBody || '').trim();
+  let subject = '';
+  const lines = body.split(/\r?\n/);
+  const subIdx = lines.findIndex((l) => /^\*{0,2}Subject\*{0,2}\s*:/i.test(l.trim()));
+  if (subIdx !== -1) {
+    subject = lines[subIdx]
+      .replace(/^\s*\*{0,2}Subject\*{0,2}\s*:\s*\*{0,2}/i, '')
+      .replace(/\*+$/g, '')
+      .trim();
+    lines.splice(subIdx, 1);
+    while (lines.length && !lines[0].trim()) lines.shift();
+    body = lines.join('\n').trim();
+  }
+  if (!subject) {
+    if (/\bleave\b/i.test(fallbackTopic) || /\bleave\b/i.test(body)) {
+      subject = 'Leave Application';
+    } else {
+      subject = 'Drafted Email';
+    }
+  }
+  return { subject, body };
+}
+
+async function openGmailComposeWithDraft({ to = '', subject = '', body = '' }) {
+  const cleanBody = String(body || '').trim();
+  if (cleanBody) {
+    const b64 = toBase64Utf8(cleanBody);
+    await runPowerShellEncodedSta(
+      `Add-Type -AssemblyName System.Windows.Forms\n$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}'))\nif ($t.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($t) }`,
+      4000
+    );
+  }
+  const params = new URLSearchParams({ view: 'cm', fs: '1', su: subject || 'Drafted Email' });
+  if (to) params.set('to', to);
+  const useUrlBody = cleanBody && cleanBody.length <= 1500;
+  if (useUrlBody) {
+    params.set('body', cleanBody);
+  }
+  const composeUrl = `https://mail.google.com/mail/?${params.toString()}`;
+  await runPowerShellEncodedSta(`Start-Process '${escapePsSingle(composeUrl)}'`, 5000);
+  if (!useUrlBody && cleanBody) {
+    await sleep(3200);
+    const gmailTarget = resolveTargetInfo('gmail');
+    await pasteTextToTarget(gmailTarget, cleanBody, { pressEnter: false });
+  }
+  return true;
+}
+
+/**
+ * Parses natural AI->copy->paste workflows including:
+ * - "ask gpt to write a leave mail and paste in mail"
+ * - "type in gpt write a leave mail and get info and paste in mail"
+ * - "type leave mail in gpt and paste in gmail"
+ * - "open gpt and type write a leave mail and get response and paste at mail"
+ */
+function parseAiWorkflowCommand(text) {
+  const aiGroup = '(chatgpt|chat\\s*gpt|gpt|gemini|google\\s*gemini|claude)';
+  const patterns = [
+    new RegExp(`^(?:(?:please|can you|could you)\\s+)?(?:open|launch|start|go\\s+to|visit)\\s+(?:the\\s+)?${aiGroup}\\s+and\\s+(?:ask|type|write|enter|prompt|tell(?:\\s+it)?(?:\\s+to)?)\\s+(.+)$`, 'i'),
+    new RegExp(`^(?:(?:please|can you|could you)\\s+)?(?:ask|tell|prompt)\\s+(?:the\\s+)?${aiGroup}\\s+(?:to\\s+)?(.+)$`, 'i'),
+    new RegExp(`^(?:(?:please|can you|could you)\\s+)?(?:type|write|enter|ask|search)\\s+(?:in|into|on|at)\\s+(?:the\\s+)?${aiGroup}\\s+(?:to\\s+|about\\s+|for\\s+)?(.+)$`, 'i'),
+    new RegExp(`^(?:(?:please|can you|could you)\\s+)?(?:type|write|draft|compose|generate|ask(?:\\s+(?:about|for))?)\\s+(.+?)\\s+(?:in|into|on|using|from)\\s+(?:the\\s+)?${aiGroup}((?:\\s+(?:and|then)\\s+.+)?)$`, 'i'),
+  ];
+
+  let rawAi = null;
+  let rest = null;
+  let fromTopicPattern = false;
+  for (let i = 0; i < patterns.length; i += 1) {
+    const m = text.match(patterns[i]);
+    if (m) {
+      if (i === 3) {
+        rawAi = m[2];
+        rest = `${m[1]} ${m[3] || ''}`.trim();
+        fromTopicPattern = true;
+      } else {
+        rawAi = m[1];
+        rest = m[2].trim();
+      }
+      break;
+    }
+  }
+  if (!rawAi || !rest) return null;
+
+  let promptBody = rest.replace(/[?.!]+$/, '').trim();
+  const recipientMatch = promptBody.match(/[\w.+-]+@[\w-]+\.[\w.-]+/);
+  const recipientEmail = recipientMatch ? recipientMatch[0] : '';
+
+  let destRaw = null;
+  const pasteChain = promptBody.match(
+    /\s+(?:and|then)\s+(?:paste|put|send)\s+(?:it\s+)?(?:in|into|to|at|on|via)\s+([a-z0-9_.\-/: ]+?)(?:\s+like\b.*)?$/i
+  );
+  if (pasteChain) {
+    destRaw = pasteChain[1].trim();
+    promptBody = promptBody.slice(0, pasteChain.index).trim();
+  }
+
+  // Strip intermediate capture phrases like "and get info" / "and copy it"
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const stripped = promptBody.replace(
+      /\s+(?:and|then)\s+(?:get\s+(?:the\s+)?(?:info|information|response|reply|output|text|answer|it)|copy(?:\s+(?:it|that|the\s+(?:response|reply|output|text|info)))?)\s*$/i,
+      ''
+    );
+    if (stripped !== promptBody) {
+      promptBody = stripped.trim();
+      changed = true;
+    }
+  }
+
+  // Normalize "leve mail" -> "leave mail" before prompting AI
+  promptBody = promptBody.replace(/\bleve(?=\s+(?:mail|e-?mail|letter|application|request|note)\b)/gi, 'leave');
+  if (fromTopicPattern && promptBody && !/^(?:write|draft|create|generate|explain|summarize|give|make|compose|list)\b/i.test(promptBody)) {
+    promptBody = `write ${/^(?:a|an|the|some|my)\b/i.test(promptBody) ? '' : 'a '}${promptBody}`;
+  }
+
+  if (!destRaw && /\b(?:e-?mail|mail|gmail)\b/i.test(promptBody)) {
+    destRaw = 'gmail';
+  }
+
+  return {
+    aiInfo: resolveTargetInfo(rawAi),
+    promptBody,
+    destTarget: destRaw ? resolveTargetInfo(destRaw) : null,
+    recipientEmail,
+  };
 }
 
 function resolveSampleOrLiteralText(rawContent) {
@@ -605,12 +749,14 @@ function resolveSampleOrLiteralText(rawContent) {
 function splitCompoundClauses(normalizedText) {
   // Check atomic flows first so we don't prematurely tear them apart
   if (/^(?:please\s+)?(?:open|launch|start|run)\s+.+?\s+and\s+(?:type|write|enter)\s+.+$/i.test(normalizedText)) {
-    return [normalizedText];
+    if (!parseAiWorkflowCommand(normalizedText)) {
+      return [normalizedText];
+    }
   }
   if (/^copy\s+(?:(?:from|of)\s+.+?\s+)?and\s+paste\s+(?:(?:it\s+)?(?:in|into|to|at|on)\s+.+)?$/i.test(normalizedText)) {
     return [normalizedText];
   }
-  if (/^(?:ask|tell|prompt)\s+(?:chatgpt|gpt|gemini|claude)\b.+$/i.test(normalizedText)) {
+  if (parseAiWorkflowCommand(normalizedText)) {
     return [normalizedText];
   }
 
@@ -644,45 +790,24 @@ function splitCompoundClauses(normalizedText) {
 async function executeSingleClause(clause) {
   const text = clause.trim();
 
-  // 1. Open app and type text: "open notepad and type ho"
-  const openTypeMatch = text.match(
-    /^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run)\s+([a-z0-9_.\-/: ]+?)\s+and\s+(?:type|write|enter)\s+(.+)$/i
-  );
-  if (openTypeMatch) {
-    const targetInfo = resolveTargetInfo(openTypeMatch[1]);
-    const content = resolveSampleOrLiteralText(openTypeMatch[2]);
-    await ensureTargetFocused(targetInfo);
-    if (targetInfo.kind === 'app') await sleep(900);
-    const ok = await pasteTextToTarget(targetInfo, content, { pressEnter: false });
-    return {
-      success: ok,
-      displayName: targetInfo.displayName,
-      message: ok
-        ? `Opened ${targetInfo.displayName} and typed "${content.slice(0, 60)}".`
-        : `Opened ${targetInfo.displayName}, but could not verify typing.`,
-    };
-  }
+  // 1. AI prompt -> get response -> paste into mail / app / website
+  const aiWorkflow = parseAiWorkflowCommand(text);
+  if (aiWorkflow) {
+    const { aiInfo, promptBody, destTarget, recipientEmail } = aiWorkflow;
+    let submitted = false;
 
-  // 2. Ask GPT/Gemini/Claude [... and paste in/into/to/at <dest>]
-  const askMatch = text.match(
-    /^(?:(?:please|can you|could you)\s+)?(?:ask|tell|prompt)\s+(?:the\s+)?(chatgpt|gpt|gemini|claude)\s+(?:to\s+)?(.+)$/i
-  );
-  if (askMatch) {
-    const aiInfo = resolveTargetInfo(askMatch[1]);
-    let promptBody = askMatch[2].trim();
-    let destTarget = null;
-    const pasteChain = promptBody.match(
-      /\s+and\s+paste\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-z0-9_.\-/: ]+)$/i
-    );
-    if (pasteChain) {
-      destTarget = resolveTargetInfo(pasteChain[1]);
-      promptBody = promptBody.slice(0, pasteChain.index).trim();
+    if (aiInfo.id === 'chatgpt' && promptBody && promptBody.length <= 800) {
+      // Open fresh foreground ChatGPT tab with pre-submitted ?q= prompt (bypasses wrong tab focus)
+      const qUrl = `https://chatgpt.com/?q=${encodeURIComponent(promptBody)}`;
+      await runPowerShellEncodedSta(`Start-Process '${escapePsSingle(qUrl)}'`, 5000);
+      submitted = true;
+    } else {
+      await ensureTargetFocused(aiInfo);
+      await sleep(1800);
+      submitted = await pasteTextToTarget(aiInfo, promptBody, { pressEnter: true });
     }
 
-    await ensureTargetFocused(aiInfo);
-    await sleep(1500);
-    const typedOk = await pasteTextToTarget(aiInfo, promptBody, { pressEnter: true });
-    if (!typedOk) {
+    if (!submitted) {
       return {
         success: false,
         displayName: aiInfo.displayName,
@@ -691,9 +816,34 @@ async function executeSingleClause(clause) {
     }
 
     if (destTarget) {
-      // Wait for initial response streaming, capture, then paste into destination
-      await sleep(6500);
-      const cap = await copyFromTarget(aiInfo, { isAiCapture: true, promptSent: promptBody });
+      // Wait for AI generation, then capture (retrying briefly if generation is still streaming)
+      await sleep(8500);
+      let cap = await copyFromTarget(aiInfo, { isAiCapture: true, promptSent: promptBody });
+      if (!cap.text || cap.text.length < 35 || cap.text.toLowerCase() === promptBody.toLowerCase()) {
+        await sleep(4000);
+        const retryCap = await copyFromTarget(aiInfo, { isAiCapture: true, promptSent: promptBody });
+        if (retryCap.text && retryCap.text.length > (cap.text || '').length) {
+          cap = retryCap;
+        }
+      }
+
+      if (destTarget.id === 'gmail') {
+        const { subject, body } = extractEmailSubjectAndBody(cap.text || '', promptBody);
+        if (!body) {
+          return {
+            success: false,
+            displayName: `${aiInfo.displayName} → Gmail`,
+            error: `Prompted ${aiInfo.displayName}, but could not capture the generated reply yet. Make sure you are signed into ChatGPT and try again.`,
+          };
+        }
+        await openGmailComposeWithDraft({ to: recipientEmail, subject, body });
+        return {
+          success: true,
+          displayName: `${aiInfo.displayName} → Gmail Compose`,
+          message: `Asked ${aiInfo.displayName}, copied the drafted email, and opened Gmail Compose ("${subject}").`,
+        };
+      }
+
       const pastedOk = await pasteTextToTarget(destTarget, cap.text || '', {
         pasteExistingClipboard: !cap.text,
       });
@@ -713,6 +863,25 @@ async function executeSingleClause(clause) {
     };
   }
 
+  // 2. Open app and type text: "open notepad and type ho"
+  const openTypeMatch = text.match(
+    /^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run)\s+([a-z0-9_.\-/: ]+?)\s+and\s+(?:type|write|enter)\s+(.+)$/i
+  );
+  if (openTypeMatch) {
+    const targetInfo = resolveTargetInfo(openTypeMatch[1]);
+    const content = resolveSampleOrLiteralText(openTypeMatch[2]);
+    await ensureTargetFocused(targetInfo);
+    if (targetInfo.kind === 'app') await sleep(900);
+    const ok = await pasteTextToTarget(targetInfo, content, { pressEnter: false });
+    return {
+      success: ok,
+      displayName: targetInfo.displayName,
+      message: ok
+        ? `Opened ${targetInfo.displayName} and typed "${content.slice(0, 60)}".`
+        : `Opened ${targetInfo.displayName}, but could not verify typing.`,
+    };
+  }
+
   // 3. Cross-app / cross-website copy & paste: "copy from gpt and paste at notepad" / "paste at reddit.com"
   const copyPasteMatch = text.match(
     /^copy(?:\s+(?:from|of)\s+([a-z0-9_.\-/: ]+?))?\s+and\s+paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-z0-9_.\-/: ]+))?$/i
@@ -726,6 +895,15 @@ async function executeSingleClause(clause) {
         success: false,
         displayName: `${srcInfo.displayName} → ${dstInfo.displayName}`,
         error: `Could not copy text from ${srcInfo.displayName}. Highlight text or generate a reply first.`,
+      };
+    }
+    if (dstInfo.id === 'gmail') {
+      const { subject, body } = extractEmailSubjectAndBody(copied.text, 'Copied Email');
+      await openGmailComposeWithDraft({ subject, body });
+      return {
+        success: true,
+        displayName: `${srcInfo.displayName} → Gmail Compose`,
+        message: `Copied from ${srcInfo.displayName} and opened Gmail Compose ("${subject}").`,
       };
     }
     const pastedOk = await pasteTextToTarget(dstInfo, copied.text);
@@ -853,6 +1031,8 @@ async function executeLocalAutomation(rawText) {
 module.exports = {
   normalizeCommandTypos,
   resolveTargetInfo,
+  parseAiWorkflowCommand,
+  extractEmailSubjectAndBody,
   splitCompoundClauses,
   executeLocalAutomation,
 };

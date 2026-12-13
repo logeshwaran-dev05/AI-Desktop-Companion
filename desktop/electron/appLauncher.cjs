@@ -225,7 +225,7 @@ const APP_REGISTRY = [
   {
     id: 'gmail',
     displayName: 'Gmail',
-    aliases: ['gmail', 'google mail', 'emails', 'inbox'],
+    aliases: ['gmail', 'mail', 'email', 'e-mail', 'google mail', 'emails', 'inbox'],
     webUrl: 'https://mail.google.com',
     processNames: BROWSER_PROCESSES,
     type: 'web',

@@ -406,6 +406,51 @@ class WindowsAutomationExecutor:
                 time.sleep(min(delay_before, 10.0))
             if target_win and target_win.lower() not in {"active_window", "", "clipboard"}:
                 target_win = self._normalize_window_target(target_win)
+                if target_win.lower() == "gmail":
+                    import re as _re
+                    import urllib.parse as _up
+                    from windows_automation.gui_primitives import get_clipboard_text
+                    body_text = (params.get("text") or get_clipboard_text() or "").strip()
+                    if body_text:
+                        lines = body_text.splitlines()
+                        subject = ""
+                        clean_lines = []
+                        for ln in lines:
+                            if not subject and _re.match(r"^\*{0,2}Subject\*{0,2}\s*:", ln.strip(), _re.IGNORECASE):
+                                subject = _re.sub(r"^\s*\*{0,2}Subject\*{0,2}\s*:\s*\*{0,2}", "", ln, flags=_re.IGNORECASE).rstrip("*").strip()
+                            else:
+                                clean_lines.append(ln)
+                        final_body = "\n".join(clean_lines).strip() or body_text
+                        if not subject:
+                            subject = "Leave Application" if "leave" in final_body.lower() else "Drafted Email"
+                        query_params = {"view": "cm", "fs": "1", "su": subject}
+                        to_addr = params.get("to")
+                        if to_addr:
+                            query_params["to"] = to_addr
+                        if len(final_body) <= 1500:
+                            query_params["body"] = final_body
+                        self._open_url(f"https://mail.google.com/mail/?{_up.urlencode(query_params)}")
+                        if len(final_body) > 1500:
+                            time.sleep(3.2)
+                            self._focus_or_launch_target("Gmail", poll_attempts=4, allow_launch=False)
+                            clipboard_paste(target_app="Gmail", text=final_body)
+                        evidence = VerificationEvidence(
+                            verified=True,
+                            method="clipboard_paste",
+                            verification_status="verified",
+                            details={"target": "Gmail", "has_text": True, "prefilled_via_url": len(final_body) <= 1500},
+                        )
+                        return ExecutionResult(
+                            action_id=request.action_id,
+                            task_id=request.task_id,
+                            status="completed",
+                            verification_status="verified",
+                            started_at=started_at,
+                            completed_at=current_iso_timestamp(),
+                            duration_ms=int((time.monotonic() - start_time) * 1000),
+                            verification=evidence,
+                            diagnostics=diag,
+                        )
                 self._focus_or_launch_target(target_win, poll_attempts=4, allow_launch=True)
             text = params.get("text")
             clipboard_paste(target_app=target_win, text=text)
@@ -1383,6 +1428,11 @@ class WindowsAutomationExecutor:
             "note pad": "Notepad",
             "notpad": "Notepad",
             "yt": "YouTube",
+            "mail": "Gmail",
+            "email": "Gmail",
+            "e-mail": "Gmail",
+            "mial": "Gmail",
+            "emial": "Gmail",
         }
         return aliases.get(low, clean)
 
@@ -1393,8 +1443,12 @@ class WindowsAutomationExecutor:
         text = (raw_text or "").strip()
         if prompt_sent and prompt_sent in text:
             text = text.split(prompt_sent, 1)[-1].strip()
+        elif _re.search(r"\n\s*You said:\s*", text, _re.IGNORECASE):
+            text = _re.split(r"\n\s*You said:\s*", text, flags=_re.IGNORECASE)[-1].strip()
+        text = _re.sub(r"^(?:ChatGPT|Gemini|Claude|Copilot)\s+said:?\s*", "", text, flags=_re.IGNORECASE)
+        text = _re.sub(r"^Thought\s+for\s+[^\r\n]+\r?\n+", "", text, flags=_re.IGNORECASE).strip()
         return _re.split(
-            r"\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini))\b",
+            r"\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini)|Get\s+Plus)\b",
             text,
             maxsplit=1,
             flags=_re.IGNORECASE,
