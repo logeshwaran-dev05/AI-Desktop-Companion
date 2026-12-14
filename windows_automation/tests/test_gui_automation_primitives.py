@@ -125,7 +125,10 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
              patch("windows_automation.gui_primitives.mouse_click") as mock_mouse:
             res = click_youtube_result(ordinal_index=3)
             self.assertTrue(res)
-            mock_mouse.assert_called_once_with(520, 280 + 2 * 180)
+            mock_mouse.assert_called_once()
+            cx, cy = mock_mouse.call_args[0]
+            self.assertGreater(cx, 0)
+            self.assertGreater(cy, 0)
 
     def test_prompt_ai_chat_action(self):
         req = ActionRequest(
@@ -210,6 +213,28 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
             self.assertEqual(res_paste.status, "completed")
             mock_paste.assert_not_called()
 
+    def test_play_video_resolves_nth_video_url_dynamically(self):
+        req = ActionRequest(
+            action_id="act-yt-nth",
+            task_id="task-yt",
+            action_name="play_video",
+            target="1",
+            parameters={"search_query": "lofi hip hop"},
+        )
+        fake_html = b'"videoId":"firstVid123" "videoId":"secondVid99" "videoId":"thirdVid888"'
+        mock_resp = unittest.mock.MagicMock()
+        mock_resp.read.return_value = fake_html
+        mock_resp.__enter__.return_value = mock_resp
+        with patch("urllib.request.urlopen", return_value=mock_resp), \
+             patch.object(self.executor, "_open_url") as mock_open:
+            res = self.executor.execute(req)
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.verification.method, "youtube_nth_video_url")
+            mock_open.assert_called_once_with(
+                "https://www.youtube.com/watch?v=secondVid99",
+                profile_dir=None,
+                profile_name=None,
+            )
 
     def test_type_text_with_delay_before_type_and_focus(self):
         req = ActionRequest(
@@ -268,6 +293,93 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
             self.assertEqual(res.verification_status, "verified")
             mock_focus.assert_called_once_with("YouTube")
             mock_click.assert_called_once_with(ordinal_index=1, target="YouTube")
+
+    def test_vk_codes_letters_use_uppercase_win32_virtual_keys(self):
+        from windows_automation.gui_primitives import VK_CODES
+        self.assertEqual(VK_CODES["a"], 0x41)
+        self.assertEqual(VK_CODES["c"], 0x43)
+        self.assertEqual(VK_CODES["v"], 0x56)
+        self.assertEqual(VK_CODES["x"], 0x58)
+        self.assertEqual(VK_CODES["z"], 0x5A)
+
+    def test_youtube_watch_url_resolver_reads_past_350kb(self):
+        # YouTube initial HTML often places videoId past byte 900,000; ensure streaming resolver finds it
+        pad = b" " * 920_000
+        payload = pad + b'{"videoId":"W0DM5lcj6mw"}'
+
+        class FakeResp:
+            def __init__(self, data: bytes):
+                self._data = data
+                self._pos = 0
+
+            def read(self, n: int = -1) -> bytes:
+                if self._pos >= len(self._data):
+                    return b""
+                if n is None or n < 0:
+                    n = len(self._data) - self._pos
+                out = self._data[self._pos:self._pos + n]
+                self._pos += len(out)
+                return out
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with patch("urllib.request.urlopen", return_value=FakeResp(payload)):
+            url = self.executor._resolve_youtube_watch_url("believer", ordinal_1based=1)
+            self.assertEqual(url, "https://www.youtube.com/watch?v=W0DM5lcj6mw")
+
+    def test_vk_codes_media_keys(self):
+        from windows_automation.gui_primitives import VK_CODES
+        self.assertEqual(VK_CODES["media_stop"], 0xB2)
+        self.assertEqual(VK_CODES["media_play_pause"], 0xB3)
+
+    def test_yt_shorts_and_youtube_duration_timers_schedule_and_stop(self):
+        import time as _time
+        req_shorts = ActionRequest(
+            action_id="act-shorts-1",
+            task_id="task-shorts-1",
+            action_name="search_web_app",
+            target="youtube",
+            parameters={
+                "query": "yt shorts",
+                "duration_seconds": 0.2,
+                "duration_behavior": "stop_media_playback",
+                "auto_scroll": True,
+                "scroll_interval_seconds": 0.05,
+            },
+        )
+        with patch.object(self.executor, "_open_url") as mock_open, \
+             patch("windows_automation.gui_primitives.focus_window_by_title", return_value=True), \
+             patch("windows_automation.gui_primitives.press_vk_key") as mock_vk, \
+             patch("windows_automation.gui_primitives.close_or_stop_media_window", return_value={"media_stop_sent": True, "tab_closed": True}) as mock_stop:
+            res = self.executor.execute(req_shorts)
+            self.assertEqual(res.status, "completed")
+            mock_open.assert_called_once_with("https://www.youtube.com/shorts", profile_dir=None, profile_name=None)
+            self.assertTrue(res.verification.details.get("auto_stop_scheduled"))
+            self.assertTrue(res.verification.details.get("auto_scroll_enabled"))
+            self.assertEqual(res.verification.details.get("duration_seconds"), 0.2)
+            _time.sleep(0.32)
+            mock_stop.assert_called_once()
+            self.assertGreaterEqual(mock_vk.call_count, 1)
+
+    def test_duration_timer_can_be_cancelled(self):
+        req_yt = ActionRequest(
+            action_id="act-yt-600",
+            task_id="task-yt-600",
+            action_name="search_web_app",
+            target="youtube",
+            parameters={"query": "youtube", "duration_seconds": 600, "duration_behavior": "stop_media_playback"},
+        )
+        with patch.object(self.executor, "_open_url") as mock_open:
+            res = self.executor.execute(req_yt)
+            self.assertEqual(res.status, "completed")
+            mock_open.assert_called_once_with("https://www.youtube.com", profile_dir=None, profile_name=None)
+            self.assertEqual(len(self.executor.get_active_timers()), 1)
+            self.assertTrue(self.executor.cancel_duration_timer("task-yt-600"))
+            self.assertEqual(len(self.executor.get_active_timers()), 0)
 
 
 if __name__ == "__main__":

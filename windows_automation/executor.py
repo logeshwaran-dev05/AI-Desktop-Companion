@@ -19,8 +19,9 @@ Executes allowlisted desktop actions with:
 import os
 import sys
 import subprocess
+import threading
 import time
-from typing import Dict, Any, Optional, Callable
+from typing import Dict, Any, Optional, Callable, List
 from windows_automation.schemas import (
     ActionRequest,
     ExecutionResult,
@@ -62,6 +63,11 @@ class WindowsAutomationExecutor:
         self._idempotency_cache: Dict[str, ExecutionResult] = {}
         # Cancellation requested set: action_id
         self._cancelled_actions: set = set()
+        # Duration timer registry: timer_id -> threading.Timer + metadata + scroll stop events
+        self._active_timers: Dict[str, threading.Timer] = {}
+        self._timer_metadata: Dict[str, Dict[str, Any]] = {}
+        self._active_scroll_events: Dict[str, threading.Event] = {}
+        self._timer_lock = threading.Lock()
 
     def execute(self, request: ActionRequest) -> ExecutionResult:
         """
@@ -184,22 +190,17 @@ class WindowsAutomationExecutor:
             import urllib.parse
             gmail_prefilled = False
             if search_url and query:
-                final_url = f"{search_url}{urllib.parse.quote_plus(query)}"
-                if target_norm in ("youtube", "yt") and not (request.parameters or {}).get("search_only"):
-                    try:
-                        import re as _re
-                        import urllib.request as _req
-                        yt_req = _req.Request(
-                            final_url,
-                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-                        )
-                        with _req.urlopen(yt_req, timeout=3.0) as resp:
-                            html = resp.read(300000).decode("utf-8", errors="ignore")
-                            m = _re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
-                            if m:
-                                final_url = f"https://www.youtube.com/watch?v={m.group(1)}"
-                    except Exception:
-                        pass
+                q_lower = query.lower().strip()
+                if target_norm in ("youtube", "yt") and q_lower in ("yt shorts", "youtube shorts", "shorts", "reels", "yt reels", "youtube reels"):
+                    final_url = "https://www.youtube.com/shorts"
+                elif target_norm in ("youtube", "yt") and q_lower in ("youtube", "yt"):
+                    final_url = web_url or "https://www.youtube.com"
+                else:
+                    final_url = f"{search_url}{urllib.parse.quote_plus(query)}"
+                    if target_norm in ("youtube", "yt") and not (request.parameters or {}).get("search_only"):
+                        watch_url = self._resolve_youtube_watch_url(query, ordinal_1based=1)
+                        if watch_url:
+                            final_url = watch_url
             elif web_url:
                 final_url = web_url
                 if target_norm in ("gmail", "mail", "google mail"):
@@ -211,10 +212,20 @@ class WindowsAutomationExecutor:
                         )
                         final_url = f"https://mail.google.com/mail/?{qs}"
                         gmail_prefilled = bool(body_txt)
+            elif "." in target_norm and " " not in target_norm:
+                domain_url = target_norm if target_norm.startswith(("http://", "https://")) else f"https://{target_norm}"
+                if query:
+                    final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(f'site:{target_norm} {query}')}"
+                else:
+                    final_url = domain_url
+            elif query:
+                final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(f'site:{target_norm}.com {query}')}" if target_norm not in ("google", "web", "browser", "search") else f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
             else:
-                final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query or request.target)}"
+                final_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(request.target)}"
 
             self._open_url(final_url, profile_dir=profile_dir, profile_name=profile_name)
+            timer_hint = "Shorts" if "/shorts" in final_url.lower() else (request.target or "YouTube")
+            timer_info = self._schedule_duration_stop(request, target_hint=timer_hint, url=final_url)
             evidence = VerificationEvidence(
                 verified=True,
                 method="web_search_invocation",
@@ -223,8 +234,10 @@ class WindowsAutomationExecutor:
                     "target": request.target,
                     "url": final_url,
                     "query": query,
+                    **({"search_query": query} if query else {}),
                     "type": "web_search",
                     **({"gmail_compose_prefilled": True} if gmail_prefilled else {}),
+                    **(timer_info or {}),
                 },
             )
             diag.launch_method = "web_search"
@@ -254,11 +267,14 @@ class WindowsAutomationExecutor:
             profile_dir = (request.parameters or {}).get("profile_dir")
             profile_name = (request.parameters or {}).get("profile_name")
             self._open_url(url, profile_dir=profile_dir, profile_name=profile_name)
+            url_lower = url.lower()
+            nav_hint = "Shorts" if "/shorts" in url_lower else ("YouTube" if "youtube.com" in url_lower else request.target)
+            timer_info = self._schedule_duration_stop(request, target_hint=nav_hint, url=url)
             evidence = VerificationEvidence(
                 verified=True,
                 method="url_navigation",
                 verification_status="verified",
-                details={"url": url, "profile_dir": profile_dir},
+                details={"url": url, "profile_dir": profile_dir, **(timer_info or {})},
             )
             diag.launch_method = "url_navigation"
             return ExecutionResult(
@@ -276,6 +292,8 @@ class WindowsAutomationExecutor:
         if request.action_name == "type_text":
             from windows_automation.gui_primitives import type_text, focus_window_by_title
             target_win = request.target
+            if target_win and target_win.lower().startswith("app_"):
+                target_win = target_win[4:]
             params = request.parameters or {}
             delay_val = params.get("delay_before_type")
             if delay_val is not None:
@@ -288,7 +306,9 @@ class WindowsAutomationExecutor:
             if delay_before > 0:
                 time.sleep(min(delay_before, 10.0))
             if target_win and target_win not in {"active_window", ""}:
-                focus_window_by_title(target_win)
+                target_win = self._normalize_window_target(target_win)
+                self._focus_or_launch_target(target_win, poll_attempts=12, allow_launch=True)
+                time.sleep(0.15)
             text_to_type = params.get("text", "")
             press_enter = params.get("press_enter", True)
             type_delay = params.get("type_delay")
@@ -315,12 +335,23 @@ class WindowsAutomationExecutor:
             )
 
         if request.action_name in ("clipboard_copy", "copy_text"):
-            from windows_automation.gui_primitives import clipboard_copy, focus_window_by_title
-            target_win = request.target
+            from windows_automation.gui_primitives import clipboard_copy, press_hotkey, get_clipboard_text, set_clipboard_text
+            target_win = self._normalize_window_target(request.target or "")
             if target_win and target_win.lower() not in {"active_window", "", "clipboard"}:
-                focus_window_by_title(target_win)
+                self._focus_or_launch_target(target_win, poll_attempts=2, allow_launch=False)
                 time.sleep(0.15)
             copied = clipboard_copy()
+            is_ai_src = any(k in (target_win or "").lower() for k in ("chatgpt", "gemini", "claude", "copilot"))
+            if not copied and is_ai_src:
+                # If nothing was highlighted inside AI web tab, select & clean generated reply
+                press_hotkey("ctrl", "a")
+                time.sleep(0.15)
+                press_hotkey("ctrl", "c")
+                time.sleep(0.2)
+                raw_copied = get_clipboard_text() or ""
+                copied = self._clean_ai_captured_text(raw_copied)
+                if copied:
+                    set_clipboard_text(copied)
             evidence = VerificationEvidence(
                 verified=True,
                 method="clipboard_copy",
@@ -374,17 +405,53 @@ class WindowsAutomationExecutor:
             if delay_before > 0:
                 time.sleep(min(delay_before, 10.0))
             if target_win and target_win.lower() not in {"active_window", "", "clipboard"}:
-                focused = focus_window_by_title(target_win)
-                if not focused:
-                    # Auto-launch destination desktop app (e.g. Notepad) if not open yet
-                    try:
-                        res = self.catalogue.resolve(target_win)
-                        if res.status == "resolved" and res.matched_record and res.matched_record.executable_path:
-                            os.startfile(res.matched_record.executable_path)
-                            time.sleep(2.0)
-                            focus_window_by_title(target_win)
-                    except Exception:
-                        pass
+                target_win = self._normalize_window_target(target_win)
+                if target_win.lower() == "gmail":
+                    import re as _re
+                    import urllib.parse as _up
+                    from windows_automation.gui_primitives import get_clipboard_text
+                    body_text = (params.get("text") or get_clipboard_text() or "").strip()
+                    if body_text:
+                        lines = body_text.splitlines()
+                        subject = ""
+                        clean_lines = []
+                        for ln in lines:
+                            if not subject and _re.match(r"^\*{0,2}Subject\*{0,2}\s*:", ln.strip(), _re.IGNORECASE):
+                                subject = _re.sub(r"^\s*\*{0,2}Subject\*{0,2}\s*:\s*\*{0,2}", "", ln, flags=_re.IGNORECASE).rstrip("*").strip()
+                            else:
+                                clean_lines.append(ln)
+                        final_body = "\n".join(clean_lines).strip() or body_text
+                        if not subject:
+                            subject = "Leave Application" if "leave" in final_body.lower() else "Drafted Email"
+                        query_params = {"view": "cm", "fs": "1", "su": subject}
+                        to_addr = params.get("to")
+                        if to_addr:
+                            query_params["to"] = to_addr
+                        if len(final_body) <= 1500:
+                            query_params["body"] = final_body
+                        self._open_url(f"https://mail.google.com/mail/?{_up.urlencode(query_params)}")
+                        if len(final_body) > 1500:
+                            time.sleep(3.2)
+                            self._focus_or_launch_target("Gmail", poll_attempts=4, allow_launch=False)
+                            clipboard_paste(target_app="Gmail", text=final_body)
+                        evidence = VerificationEvidence(
+                            verified=True,
+                            method="clipboard_paste",
+                            verification_status="verified",
+                            details={"target": "Gmail", "has_text": True, "prefilled_via_url": len(final_body) <= 1500},
+                        )
+                        return ExecutionResult(
+                            action_id=request.action_id,
+                            task_id=request.task_id,
+                            status="completed",
+                            verification_status="verified",
+                            started_at=started_at,
+                            completed_at=current_iso_timestamp(),
+                            duration_ms=int((time.monotonic() - start_time) * 1000),
+                            verification=evidence,
+                            diagnostics=diag,
+                        )
+                self._focus_or_launch_target(target_win, poll_attempts=4, allow_launch=True)
             text = params.get("text")
             clipboard_paste(target_app=target_win, text=text)
             evidence = VerificationEvidence(
@@ -409,15 +476,6 @@ class WindowsAutomationExecutor:
             from windows_automation.gui_primitives import click_youtube_result, focus_window_by_title
             target_win = request.target or "YouTube"
             params = request.parameters or {}
-            delay_before = float(params.get("delay_before_click", 1.5))
-            if delay_before > 0:
-                time.sleep(min(delay_before, 10.0))
-
-            if target_win and target_win not in {"active_window", ""}:
-                focus_window_by_title(target_win)
-            else:
-                focus_window_by_title("YouTube") or focus_window_by_title("Chrome") or focus_window_by_title("Edge")
-
             ordinal = params.get("ordinal_index")
             if ordinal is None or (ordinal == 1 and str(request.target or "").lower().strip() not in ("", "youtube")):
                 target_str = str(request.target or "").lower().strip()
@@ -431,15 +489,44 @@ class WindowsAutomationExecutor:
                 else:
                     ordinal = 1
 
-            if target_win and target_win not in {"active_window", ""}:
-                click_youtube_result(ordinal_index=int(ordinal), target=target_win)
+            idx_1based = max(1, int(ordinal))
+            yt_query = params.get("search_query") or params.get("query") or ""
+            resolved_watch_url = self._resolve_youtube_watch_url(yt_query, ordinal_1based=idx_1based) if yt_query else None
+
+            if resolved_watch_url:
+                self._open_url(resolved_watch_url, profile_dir=params.get("profile_dir"), profile_name=params.get("profile_name"))
+                method_used = "youtube_nth_video_url"
             else:
-                click_youtube_result(ordinal_index=int(ordinal))
+                delay_before = float(params.get("delay_before_click", 1.5))
+                if delay_before > 0:
+                    time.sleep(min(delay_before, 10.0))
+
+                if target_win and target_win not in {"active_window", ""}:
+                    focus_window_by_title(target_win)
+                else:
+                    focus_window_by_title("YouTube") or focus_window_by_title("Chrome") or focus_window_by_title("Edge")
+
+                if target_win and target_win not in {"active_window", ""}:
+                    click_youtube_result(ordinal_index=idx_1based, target=target_win)
+                else:
+                    click_youtube_result(ordinal_index=idx_1based)
+                method_used = "click_youtube_result"
+
+            timer_info = self._schedule_duration_stop(
+                request,
+                target_hint=target_win or "YouTube",
+                url=resolved_watch_url,
+            )
             evidence = VerificationEvidence(
                 verified=True,
-                method="click_youtube_result",
+                method=method_used,
                 verification_status="verified",
-                details={"ordinal_index": int(ordinal), "target": target_win},
+                details={
+                    "ordinal_index": idx_1based,
+                    "target": target_win,
+                    **({"url": resolved_watch_url} if resolved_watch_url else {}),
+                    **(timer_info or {}),
+                },
             )
             return ExecutionResult(
                 action_id=request.action_id,
@@ -507,12 +594,7 @@ class WindowsAutomationExecutor:
             raw_copied = get_clipboard_text() or ""
             # Extract generated reply after the user's prompt and strip trailing ChatGPT/Gemini UI chrome
             prompt_sent = (request.parameters or {}).get("prompt_sent") or (request.parameters or {}).get("prompt") or ""
-            captured_text = raw_copied.strip()
-            if prompt_sent and prompt_sent in captured_text:
-                captured_text = captured_text.split(prompt_sent, 1)[-1].strip()
-            for footer_marker in ("ChatGPT can make mistakes", "Ask anything", "Gemini can make mistakes"):
-                if footer_marker in captured_text:
-                    captured_text = captured_text.split(footer_marker, 1)[0].strip()
+            captured_text = self._clean_ai_captured_text(raw_copied, prompt_sent=prompt_sent)
             if captured_text:
                 set_clipboard_text(captured_text)
             evidence = VerificationEvidence(
@@ -658,10 +740,11 @@ class WindowsAutomationExecutor:
             # Check for web fallback
             from ai_engine.catalogue import get_installed_apps
             target_norm = request.target.lower().strip()
+            target_base = target_norm[4:] if target_norm.startswith("app_") else target_norm
             fallback_url = None
             for app_meta in get_installed_apps():
                 candidates = [app_meta["app_name"].lower(), app_meta["app_id"].lower(), *[a.lower() for a in app_meta.get("aliases", [])]]
-                if target_norm in candidates:
+                if target_norm in candidates or target_base in candidates:
                     fallback_url = app_meta.get("fallback_url") or app_meta.get("web_url")
                     break
 
@@ -933,6 +1016,9 @@ class WindowsAutomationExecutor:
             "proc": proc,
             "window_pid": window_pid,
         }
+        timer_info = self._schedule_duration_stop(request, target_hint=request.target, proc=proc)
+        if timer_info and isinstance(evidence.details, dict):
+            evidence.details.update(timer_info)
 
         audit_record = self.audit_logger.log_event(
             event_type="action_completed_verified",
@@ -971,9 +1057,11 @@ class WindowsAutomationExecutor:
     def cancel(self, action_id: str) -> bool:
         """
         Request cancellation of an action.
-        Terminates the process if running and confirms it has actually stopped.
+        Terminates the process if running, cancels any active duration timer,
+        and confirms it has actually stopped.
         """
         self._cancelled_actions.add(action_id)
+        self.cancel_duration_timer(action_id)
         entry = self._active_processes.pop(action_id, None)
         if entry:
             proc = entry.get("proc") if isinstance(entry, dict) else entry
@@ -1080,3 +1168,339 @@ class WindowsAutomationExecutor:
                     webbrowser.open(url)
             except Exception:
                 pass
+
+    def _resolve_youtube_watch_url(self, query: str, ordinal_1based: int = 1) -> Optional[str]:
+        """Stream YouTube search HTML cleanly past initial bundle payloads to resolve the N-th playable videoId."""
+        if not query:
+            return None
+        try:
+            import re as _re
+            import urllib.parse as _parse
+            import urllib.request as _req
+
+            search_url = f"https://www.youtube.com/results?search_query={_parse.quote_plus(query)}"
+            req = _req.Request(
+                search_url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept-Language": "en-US,en;q=0.9"},
+            )
+            seen_ids: List[str] = []
+            buf = ""
+            bytes_read = 0
+            max_bytes = 2_000_000
+            with _req.urlopen(req, timeout=6.0) as resp:
+                while bytes_read < max_bytes:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    bytes_read += len(chunk)
+                    buf += chunk.decode("utf-8", errors="ignore")
+                    for vid in _re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', buf):
+                        if vid not in seen_ids:
+                            seen_ids.append(vid)
+                    if len(seen_ids) >= ordinal_1based:
+                        return f"https://www.youtube.com/watch?v={seen_ids[ordinal_1based - 1]}"
+                    buf = buf[-64:]
+        except Exception:
+            pass
+        return None
+
+    def _schedule_duration_stop(
+        self,
+        request: ActionRequest,
+        target_hint: str,
+        url: Optional[str] = None,
+        proc: Optional[Any] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Schedule non-blocking automatic playback/app stop after `duration_seconds`."""
+        params = request.parameters or {}
+        raw_dur = params.get("duration_seconds")
+        if raw_dur is None:
+            return None
+        try:
+            duration_seconds = float(raw_dur)
+        except (TypeError, ValueError):
+            return None
+        if duration_seconds <= 0:
+            return None
+
+        behavior = str(params.get("duration_behavior") or "stop_media_playback")
+        timer_key = request.task_id or request.action_id
+        expires_at = time.time() + duration_seconds
+
+        def _on_timeout() -> None:
+            with self._timer_lock:
+                self._active_timers.pop(timer_key, None)
+                scroll_ev = self._active_scroll_events.pop(timer_key, None)
+                if scroll_ev is not None:
+                    scroll_ev.set()
+                meta = self._timer_metadata.get(timer_key)
+                if meta:
+                    meta["status"] = "expired"
+                    meta["completed_at"] = current_iso_timestamp()
+            try:
+                if proc is not None:
+                    self._terminate_process(proc)
+                    stop_details: Dict[str, Any] = {"process_terminated": True}
+                else:
+                    from windows_automation.gui_primitives import close_or_stop_media_window
+                    stop_details = close_or_stop_media_window(target_hint=target_hint)
+            except Exception as exc:
+                stop_details = {"error": str(exc)}
+            self.audit_logger.log_event(
+                event_type="duration_timer_expired",
+                action_id=request.action_id,
+                task_id=request.task_id,
+                summary=f"Duration ({duration_seconds}s) ended for '{target_hint}'; executed {behavior}.",
+                details={"timer_id": timer_key, "duration_seconds": duration_seconds, **stop_details},
+            )
+
+        should_scroll = bool(params.get("auto_scroll") or (url and "/shorts" in url.lower()))
+        scroll_interval = float(params.get("scroll_interval_seconds") or 20.0)
+        if scroll_interval <= 0:
+            scroll_interval = 20.0
+
+        with self._timer_lock:
+            existing = self._active_timers.pop(timer_key, None)
+            if existing is not None:
+                existing.cancel()
+            prev_scroll = self._active_scroll_events.pop(timer_key, None)
+            if prev_scroll is not None:
+                prev_scroll.set()
+
+            timer = threading.Timer(duration_seconds, _on_timeout)
+            timer.daemon = True
+            self._active_timers[timer_key] = timer
+            meta = {
+                "timer_id": timer_key,
+                "action_id": request.action_id,
+                "task_id": request.task_id,
+                "target": target_hint,
+                "url": url,
+                "duration_seconds": int(duration_seconds) if duration_seconds.is_integer() else duration_seconds,
+                "duration_behavior": behavior,
+                "auto_scroll_enabled": should_scroll,
+                "scheduled_at": current_iso_timestamp(),
+                "expires_at_epoch": expires_at,
+                "status": "scheduled",
+            }
+            self._timer_metadata[timer_key] = meta
+            timer.start()
+
+            if should_scroll:
+                stop_ev = threading.Event()
+                self._active_scroll_events[timer_key] = stop_ev
+
+                def _scroll_loop() -> None:
+                    from windows_automation.gui_primitives import VK_CODES, focus_window_by_title, press_vk_key
+                    while True:
+                        wait_s = scroll_interval
+                        # Match per-Short length when custom test scroll_interval wasn't forced
+                        if scroll_interval >= 10.0:
+                            probed = self._probe_active_short_length_seconds()
+                            if probed is not None:
+                                wait_s = max(6.0, min(95.0, float(probed - 2)))
+                        remaining = (expires_at - time.time()) - 1.0
+                        if remaining <= 0:
+                            break
+                        if stop_ev.wait(min(wait_s, remaining)):
+                            break
+                        if time.time() >= expires_at - 1.0:
+                            break
+                        try:
+                            focused = focus_window_by_title("Shorts") or focus_window_by_title("YouTube")
+                            if focused:
+                                press_vk_key(VK_CODES["down"])
+                        except Exception:
+                            pass
+
+                t_scroll = threading.Thread(target=_scroll_loop, daemon=True)
+                t_scroll.start()
+
+        self.audit_logger.log_event(
+            event_type="duration_timer_scheduled",
+            action_id=request.action_id,
+            task_id=request.task_id,
+            summary=f"Scheduled automatic stop after {duration_seconds}s for '{target_hint}'.",
+            details=dict(meta),
+        )
+        return {
+            "timer_id": timer_key,
+            "duration_seconds": meta["duration_seconds"],
+            "duration_behavior": behavior,
+            "expires_at_epoch": expires_at,
+            "auto_stop_scheduled": True,
+            "auto_scroll_enabled": should_scroll,
+        }
+
+    def cancel_duration_timer(self, timer_or_action_id: str) -> bool:
+        """Cancel an active duration timer by task_id, timer_id, or action_id."""
+        cancelled = False
+        with self._timer_lock:
+            keys = [
+                k for k, m in self._timer_metadata.items()
+                if k == timer_or_action_id or m.get("action_id") == timer_or_action_id or m.get("task_id") == timer_or_action_id
+            ]
+            for k in keys:
+                t = self._active_timers.pop(k, None)
+                if t is not None:
+                    t.cancel()
+                    cancelled = True
+                ev = self._active_scroll_events.pop(k, None)
+                if ev is not None:
+                    ev.set()
+                if k in self._timer_metadata:
+                    self._timer_metadata[k]["status"] = "cancelled"
+        if cancelled:
+            self.audit_logger.log_event(
+                event_type="duration_timer_cancelled",
+                action_id=timer_or_action_id,
+                task_id=timer_or_action_id,
+                summary=f"Cancelled active duration timer '{timer_or_action_id}'.",
+            )
+        return cancelled
+
+    def _probe_active_short_length_seconds(self) -> Optional[int]:
+        """Probe current Chrome/Edge YouTube Shorts URL via UIAutomation and resolve video lengthSeconds."""
+        try:
+            import base64
+            import re as _re
+            import urllib.request as _req
+
+            ps_script = (
+                "Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes\n"
+                "$p = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | "
+                "Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'Shorts|YouTube' } | Select-Object -First 1\n"
+                "if (-not $p) { exit 0 }\n"
+                "$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)\n"
+                "$cond = New-Object System.Windows.Automation.PropertyCondition("
+                "[System.Windows.Automation.AutomationElement]::ControlTypeProperty, "
+                "[System.Windows.Automation.ControlType]::Edit)\n"
+                "foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {\n"
+                "  try { $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); "
+                "if ($vp -and $vp.Current.Value -match 'youtube\\.com/shorts/([a-zA-Z0-9_-]{11})') { Write-Output $vp.Current.Value; break } } catch {}\n"
+                "}"
+            )
+            b64 = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", b64],
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            ).decode("utf-8", errors="ignore").strip()
+            m_vid = _re.search(r"youtube\.com/shorts/([a-zA-Z0-9_-]{11})", out)
+            if not m_vid:
+                return None
+            vid = m_vid.group(1)
+            req = _req.Request(f"https://www.youtube.com/watch?v={vid}", headers={"User-Agent": "Mozilla/5.0"})
+            with _req.urlopen(req, timeout=4.0) as resp:
+                buf = ""
+                bytes_read = 0
+                while bytes_read < 1_600_000:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    bytes_read += len(chunk)
+                    buf += chunk.decode("utf-8", errors="ignore")
+                    m_len = _re.search(r'"lengthSeconds":"(\d+)"', buf)
+                    if m_len:
+                        return int(m_len.group(1))
+                    buf = buf[-64:]
+        except Exception:
+            pass
+        return None
+
+    def get_active_timers(self) -> List[Dict[str, Any]]:
+        """Return metadata for currently scheduled active duration timers."""
+        with self._timer_lock:
+            return [
+                dict(meta)
+                for key, meta in self._timer_metadata.items()
+                if key in self._active_timers and meta.get("status") == "scheduled"
+            ]
+
+    @staticmethod
+    def _normalize_window_target(target: str) -> str:
+        """Map short conversational target aliases to canonical window title hints."""
+        clean = (target or "").strip()
+        low = clean.lower()
+        aliases = {
+            "gpt": "ChatGPT",
+            "chat gpt": "ChatGPT",
+            "note pad": "Notepad",
+            "notpad": "Notepad",
+            "yt": "YouTube",
+            "mail": "Gmail",
+            "email": "Gmail",
+            "e-mail": "Gmail",
+            "mial": "Gmail",
+            "emial": "Gmail",
+        }
+        return aliases.get(low, clean)
+
+    @staticmethod
+    def _clean_ai_captured_text(raw_text: str, prompt_sent: str = "") -> str:
+        """Strip echoed prompt prefix and ChatGPT/Gemini/Claude footer chrome."""
+        import re as _re
+        text = (raw_text or "").strip()
+        if prompt_sent and prompt_sent in text:
+            text = text.split(prompt_sent, 1)[-1].strip()
+        elif _re.search(r"\n\s*You said:\s*", text, _re.IGNORECASE):
+            text = _re.split(r"\n\s*You said:\s*", text, flags=_re.IGNORECASE)[-1].strip()
+        text = _re.sub(r"^(?:ChatGPT|Gemini|Claude|Copilot)\s+said:?\s*", "", text, flags=_re.IGNORECASE)
+        text = _re.sub(r"^Thought\s+for\s+[^\r\n]+\r?\n+", "", text, flags=_re.IGNORECASE).strip()
+        return _re.split(
+            r"\n\s*(?:(?:ChatGPT|Gemini|Claude|Copilot|Perplexity)\s+can\s+make\s+mistakes|Ask\s+anything|Message\s+(?:ChatGPT|Claude|Gemini)|Get\s+Plus)\b",
+            text,
+            maxsplit=1,
+            flags=_re.IGNORECASE,
+        )[0].strip()
+
+    def _focus_or_launch_target(
+        self,
+        target_win: str,
+        poll_attempts: int = 4,
+        allow_launch: bool = True,
+    ) -> bool:
+        """Focus target window, or auto-launch native app / web app / website URL when missing."""
+        import re as _re
+        from windows_automation.gui_primitives import focus_window_by_title
+
+        hint = target_win
+        if "." in target_win and not " " in target_win:
+            host = _re.sub(r"^https?://", "", target_win, flags=_re.IGNORECASE).split("/")[0]
+            parts = [p for p in host.split(".") if p and p.lower() != "www"]
+            hint = parts[-2] if len(parts) >= 2 else host
+
+        if focus_window_by_title(target_win) or (hint != target_win and focus_window_by_title(hint)):
+            return True
+
+        for _ in range(poll_attempts):
+            time.sleep(0.25)
+            if focus_window_by_title(target_win) or (hint != target_win and focus_window_by_title(hint)):
+                return True
+
+        if not allow_launch:
+            return False
+
+        try:
+            res = self.catalogue.resolve(target_win)
+            if res.status == "resolved" and res.matched_record:
+                rec = res.matched_record
+                if rec.executable_path:
+                    os.startfile(rec.executable_path)
+                    time.sleep(2.0)
+                    return focus_window_by_title(target_win)
+                web_url = getattr(rec, "web_url", None)
+                if web_url:
+                    self._open_url(web_url)
+                    time.sleep(2.2)
+                    return focus_window_by_title(rec.display_name)
+        except Exception:
+            pass
+
+        if _re.match(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s]*)?$", target_win, _re.IGNORECASE):
+            url = target_win if target_win.lower().startswith(("http://", "https://")) else f"https://{target_win}"
+            self._open_url(url)
+            time.sleep(2.2)
+            return focus_window_by_title(hint)
+
+        return False

@@ -239,8 +239,12 @@ class WindowsActionPolicy:
                 )
             return True, None, None
 
+        lower_base = lower_target[4:] if lower_target.startswith("app_") else lower_target
+
         if self.catalogue:
             resolution = self.catalogue.resolve(clean_target)
+            if resolution.status != "resolved" and clean_target.lower().startswith("app_"):
+                resolution = self.catalogue.resolve(clean_target[4:])
             if resolution.status == "resolved" and resolution.matched_record:
                 request.resolved_record = resolution.matched_record
                 return True, None, None
@@ -259,7 +263,7 @@ class WindowsActionPolicy:
                 )
 
         # Fallback for explicit built-in Notepad
-        if lower_target in ["notepad", "notepad.exe", r"c:\windows\system32\notepad.exe"]:
+        if lower_base in ["notepad", "notepad.exe", r"c:\windows\system32\notepad.exe"]:
             return True, None, None
 
         # Check against AI Engine catalogue for web and hybrid apps
@@ -267,7 +271,7 @@ class WindowsActionPolicy:
             from ai_engine.catalogue import get_installed_apps
             for app_meta in get_installed_apps():
                 candidates = [app_meta["app_name"].lower(), app_meta["app_id"].lower(), *[a.lower() for a in app_meta.get("aliases", [])]]
-                if lower_target in candidates:
+                if lower_target in candidates or lower_base in candidates:
                     return True, None, None
         except Exception:
             pass
@@ -335,6 +339,8 @@ class WindowsActionPolicy:
 
         if self.catalogue:
             resolution = self.catalogue.resolve(target)
+            if resolution.status != "resolved" and target.strip().lower().startswith("app_"):
+                resolution = self.catalogue.resolve(target.strip()[4:])
             if resolution.status == "resolved" and resolution.matched_record:
                 rec = resolution.matched_record
                 if rec.app_type == "shortcut" and rec.shortcut_path:
@@ -342,11 +348,12 @@ class WindowsActionPolicy:
                 return rec.executable_path
 
         clean_lower = target.strip().lower()
-        if clean_lower in ["notepad", "notepad.exe", r"c:\windows\system32\notepad.exe"]:
+        clean_base = clean_lower[4:] if clean_lower.startswith("app_") else clean_lower
+        if clean_base in ["notepad", "notepad.exe", r"c:\windows\system32\notepad.exe"]:
             candidate = r"C:\Windows\System32\notepad.exe"
             return candidate if os.path.exists(candidate) else "notepad.exe"
 
-        if clean_lower in ["chrome", "chrome.exe", "google chrome"]:
+        if clean_base in ["chrome", "chrome.exe", "google chrome"]:
             for cand in [
                 r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                 r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",

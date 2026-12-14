@@ -194,8 +194,10 @@ class TestIntentFallbacksIntegration(unittest.TestCase):
         self.assertEqual(result.verification_status, "verified")
         self.assertIsNotNone(result.verification)
         self.assertTrue(result.verification.verified)
-        self.assertIn("youtube.com", result.verification.details.get("url", ""))
-        self.assertIn("believer", result.verification.details.get("url", ""))
+        url = result.verification.details.get("url", "")
+        self.assertIn("youtube.com", url)
+        self.assertTrue("watch?v=" in url or "believer" in url, f"Unexpected YouTube URL: {url}")
+        self.assertEqual(result.verification.details.get("query"), "believer")
 
     def test_executor_web_fallback_execution_for_uninstalled_service(self):
         runner_mock = MagicMock()

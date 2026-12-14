@@ -225,7 +225,7 @@ const APP_REGISTRY = [
   {
     id: 'gmail',
     displayName: 'Gmail',
-    aliases: ['gmail', 'google mail', 'emails', 'inbox'],
+    aliases: ['gmail', 'mail', 'email', 'e-mail', 'google mail', 'emails', 'inbox'],
     webUrl: 'https://mail.google.com',
     processNames: BROWSER_PROCESSES,
     type: 'web',
@@ -618,7 +618,7 @@ function resolveYouTubeTopVideoUrl(query, fallbackUrl) {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
           'Accept-Language': 'en-US,en;q=0.9',
         },
-        timeout: 3500,
+        timeout: 6000,
       },
       (res) => {
         if (res.statusCode !== 200) {
@@ -674,7 +674,12 @@ async function launchApp(appId, options = {}) {
       : appEntry.webUrl;
 
     if (appEntry.id === 'youtube' && options.query) {
-      if (options.actionType === 'search') {
+      const qLow = String(options.query).toLowerCase().trim();
+      if (qLow === 'yt shorts' || qLow === 'youtube shorts' || qLow === 'shorts' || qLow === 'reels' || qLow === 'yt reels' || qLow === 'youtube reels') {
+        targetUrl = 'https://www.youtube.com/shorts';
+      } else if (qLow === 'youtube' || qLow === 'yt') {
+        targetUrl = appEntry.webUrl;
+      } else if (options.actionType === 'search') {
         targetUrl = `${appEntry.searchUrl}${encodeURIComponent(options.query)}`;
       } else {
         targetUrl = await resolveYouTubeTopVideoUrl(options.query, targetUrl);

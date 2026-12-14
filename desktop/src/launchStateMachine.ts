@@ -404,13 +404,41 @@ export function createInitialTaskProgress(
  * extracting query parameters for YouTube playback, web search, or app execution.
  */
 export function resolveAppIntent(rawText: string): ResolvedIntent {
-  const text = (rawText || '').trim()
+  const raw = (rawText || '').trim()
+  // Strip trailing duration clause (e.g., "for 10 min", "for ten minutes", "for half an hour") so fallback search never searches for "ten min"
+  const text = raw
+    .replace(
+      /\s+(?:for\s+)?(?:\d+|(?:twenty|thirty|forty|fifty|sixty)[\s-]+(?:one|two|three|four|five|six|seven|eight|nine)|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|ninety)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s*[?.!]*$/i,
+      ''
+    )
+    .trim()
+
   if (!text) {
     return {
       appId: 'google',
       displayName: 'Google Search',
       query: '',
       actionType: 'search',
+    }
+  }
+
+  // 0. YouTube Shorts / Reels patterns:
+  // e.g. "play yt shorts for 10 min", "open and scroll reels for ten min", "scroll youtube shorts"
+  if (/\b(?:yt\s*shorts|youtube\s*shorts|shorts|yt\s*reels|youtube\s*reels|reels)\b/i.test(text)) {
+    return {
+      appId: 'youtube',
+      displayName: 'YouTube Shorts',
+      query: 'yt shorts',
+      actionType: 'play',
+    }
+  }
+
+  // Direct "play youtube" / "open youtube"
+  if (/^(?:please\s+)?(?:open|launch|start|play|watch)\s+(?:youtube|yt)$/i.test(text)) {
+    return {
+      appId: 'youtube',
+      displayName: 'YouTube',
+      actionType: 'open',
     }
   }
 

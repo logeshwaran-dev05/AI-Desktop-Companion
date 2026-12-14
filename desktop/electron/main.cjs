@@ -2,9 +2,11 @@ const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, shell } = 
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const { spawn } = require('child_process');
+const https = require('https');
+const { spawn, execSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { launchApp, APP_REGISTRY, waitForProcess } = require('./appLauncher.cjs');
+const { executeLocalAutomation } = require('./localAutomation.cjs');
 const {
   resolveDestination,
   getStartButtonCoordinates,
@@ -24,26 +26,88 @@ let tray = null;
 let pythonBackendProcess = null;
 app.isQuitting = false;
 
-function ensurePythonBackendRunning() {
-  const req = http.get('http://127.0.0.1:8000/openapi.json', { timeout: 1200 }, (res) => {
-    res.resume();
-    console.log('[Backend] Python automation API already running on port 8000.');
-  });
-  req.on('error', () => {
+function stopPort8000Backend() {
+  if (pythonBackendProcess && !pythonBackendProcess.killed) {
+    try { pythonBackendProcess.kill(); } catch {}
+    pythonBackendProcess = null;
+  }
+  if (process.platform === 'win32') {
     try {
-      const repoRoot = path.join(__dirname, '..', '..');
-      console.log('[Backend] Starting Python automation API on port 8000 from:', repoRoot);
-      pythonBackendProcess = spawn('python', ['-m', 'uvicorn', 'api.main:app', '--host', '127.0.0.1', '--port', '8000'], {
-        cwd: repoRoot,
+      // Kill any stale uvicorn listener on port 8000 so updated Python code loads cleanly
+      const psCmd = [
+        '$conns = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue;',
+        'foreach ($c in $conns) {',
+        '  $p = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $c.OwningProcess) -ErrorAction SilentlyContinue;',
+        '  if ($p -and $p.CommandLine -match "uvicorn|api\\.main") { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue }',
+        '}',
+      ].join(' ');
+      execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCmd}"`, {
         windowsHide: true,
-        stdio: 'ignore',
-      });
-      pythonBackendProcess.on('error', (err) => {
-        console.warn('[Backend] Failed to spawn Python API:', err.message);
+        timeout: 4000,
       });
     } catch (e) {
-      console.warn('[Backend] Spawn error:', e.message);
+      console.warn('[Backend] Port 8000 cleanup warning:', e.message);
     }
+  }
+}
+
+function spawnPythonBackend() {
+  try {
+    const repoRoot = path.join(__dirname, '..', '..');
+    console.log('[Backend] Starting Python automation API on port 8000 from:', repoRoot);
+    pythonBackendProcess = spawn('python', ['-m', 'uvicorn', 'api.main:app', '--host', '127.0.0.1', '--port', '8000'], {
+      cwd: repoRoot,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    pythonBackendProcess.on('error', (err) => {
+      console.warn('[Backend] Failed to spawn Python API:', err.message);
+    });
+  } catch (e) {
+    console.warn('[Backend] Spawn error:', e.message);
+  }
+}
+
+function ensurePythonBackendRunning(forceRestart = false) {
+  if (forceRestart) {
+    stopPort8000Backend();
+    setTimeout(spawnPythonBackend, 400);
+    return;
+  }
+
+  const req = http.get('http://127.0.0.1:8000/version', { timeout: 1200 }, (res) => {
+    let raw = '';
+    res.on('data', (chunk) => { raw += chunk; });
+    res.on('end', () => {
+      try {
+        if (res.statusCode !== 200) {
+          console.log('[Backend] Pre-versioned Python API detected on port 8000 (HTTP ' + res.statusCode + '). Restarting...');
+          stopPort8000Backend();
+          setTimeout(spawnPythonBackend, 400);
+          return;
+        }
+        const info = JSON.parse(raw || '{}');
+        const expectedVersion = getCurrentVersion();
+        const expectedRoot = path.resolve(__dirname, '..', '..').toLowerCase();
+        const runningRoot = info.repo_root ? path.resolve(info.repo_root).toLowerCase() : '';
+        if (info.companion_version === expectedVersion && (!runningRoot || runningRoot === expectedRoot)) {
+          console.log('[Backend] Python automation API already running cleanly on port 8000 (v' + expectedVersion + ').');
+          return;
+        }
+        console.log('[Backend] Stale Python API detected on port 8000 (running v' + (info.companion_version || 'unknown') + ', expected v' + expectedVersion + '). Restarting...');
+        stopPort8000Backend();
+        setTimeout(spawnPythonBackend, 400);
+      } catch {
+        stopPort8000Backend();
+        setTimeout(spawnPythonBackend, 400);
+      }
+    });
+  });
+  req.on('timeout', () => {
+    req.destroy();
+  });
+  req.on('error', () => {
+    spawnPythonBackend();
   });
 }
 
@@ -113,6 +177,49 @@ function loadWindow(win, viewName) {
   });
 }
 
+function getAppIconPath() {
+  const candidates = [
+    path.join(__dirname, '../public/app-icon.ico'),
+    path.join(__dirname, '../public/app-icon.png'),
+    path.join(__dirname, '../dist/app-icon.png'),
+    path.join(__dirname, '../public/companion.webp.png'),
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  return undefined;
+}
+
+function getAppIcon() {
+  const iconPath = getAppIconPath();
+  if (!iconPath) return undefined;
+  try {
+    const img = nativeImage.createFromPath(iconPath);
+    return img && !img.isEmpty() ? img : iconPath;
+  } catch {
+    return iconPath;
+  }
+}
+
+function refreshDesktopShortcutIcon() {
+  if (process.platform !== 'win32') return;
+  const icoPath = path.join(__dirname, '../public/app-icon.ico');
+  if (!fs.existsSync(icoPath)) return;
+  const psScript = `
+$desktop = [Environment]::GetFolderPath('Desktop')
+$lnk = Join-Path $desktop 'JM Vertex AI Companion.lnk'
+if (Test-Path $lnk) {
+  $sh = New-Object -ComObject WScript.Shell
+  $sc = $sh.CreateShortcut($lnk)
+  if ($sc.IconLocation -notlike '*app-icon.ico*') {
+    $sc.IconLocation = '${icoPath.replace(/'/g, "''")},0'
+    $sc.Save()
+  }
+}
+`;
+  runPowerShellEncoded(psScript, 3000);
+}
+
 function createDashboardWindow() {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
     dashboardWindow.show();
@@ -126,6 +233,7 @@ function createDashboardWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'JM Vertex — AI Desktop Companion',
+    icon: getAppIcon(),
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -175,6 +283,7 @@ function createAvatarWindow() {
     height,
     x,
     y,
+    icon: getAppIcon(),
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -221,8 +330,21 @@ function createAvatarWindow() {
 
 function createTray() {
   try {
-    const iconPath = path.join(__dirname, '../public/companion.webp.png');
-    let trayIcon = nativeImage.createFromPath(iconPath);
+    const trayCandidates = [
+      path.join(__dirname, '../public/app-icon.png'),
+      path.join(__dirname, '../public/app-icon.ico'),
+      path.join(__dirname, '../public/companion.webp.png'),
+    ];
+    let trayIcon = nativeImage.createEmpty();
+    for (const p of trayCandidates) {
+      if (fs.existsSync(p)) {
+        const img = nativeImage.createFromPath(p);
+        if (img && !img.isEmpty()) {
+          trayIcon = img;
+          break;
+        }
+      }
+    }
     if (trayIcon.isEmpty()) {
       console.warn('Tray icon is empty, skipping tray creation');
       return;
@@ -401,6 +523,7 @@ ipcMain.handle('companion:apply-update', async (_event, updateInfo) => {
   try {
     const result = await downloadAndApplyUpdate(updateInfo);
     if (result.success) {
+      ensurePythonBackendRunning(true);
       // Broadcast update completion
       if (dashboardWindow && !dashboardWindow.isDestroyed()) {
         dashboardWindow.webContents.send('companion:update-completed', result);
@@ -432,32 +555,287 @@ ipcMain.handle('companion:get-current-version', () => {
 
 ipcMain.handle('companion:relaunch-app', () => {
   console.log('[Electron] Relaunching application to apply updates...');
-  if (pythonBackendProcess && !pythonBackendProcess.killed) {
-    try { pythonBackendProcess.kill(); } catch {}
-  }
+  stopPort8000Backend();
   app.relaunch();
   app.exit(0);
 });
+
+let activeElectronStopTimer = null;
+let activeElectronScrollTimer = null;
+let activeElectronAlertGraceTimer = null;
+let activeDurationContext = null;
+
+function runPowerShellEncoded(scriptText, timeoutMs = 3500) {
+  if (process.platform !== 'win32') return '';
+  try {
+    const encoded = Buffer.from(String(scriptText), 'utf16le').toString('base64');
+    return execSync(`powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`, {
+      windowsHide: true,
+      timeout: timeoutMs,
+      encoding: 'utf8',
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function getBrowserActiveUrl() {
+  const psScript = `
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$procs = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'Shorts|YouTube' } | Select-Object -First 1
+if (-not $procs) { exit 0 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($procs.MainWindowHandle)
+if (-not $root) { exit 0 }
+$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+$edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+foreach ($e in $edits) {
+  try {
+    $vp = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($vp -and $vp.Current.Value -match 'youtube\\.com/shorts/([a-zA-Z0-9_-]{11})') {
+      Write-Output $vp.Current.Value
+      break
+    }
+  } catch {}
+}
+`;
+  return runPowerShellEncoded(psScript, 2500);
+}
+
+function fetchShortLengthSeconds(videoId) {
+  return new Promise((resolve) => {
+    if (!videoId) return resolve(null);
+    const req = https.get(
+      `https://www.youtube.com/watch?v=${videoId}`,
+      { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, timeout: 4500 },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          return resolve(null);
+        }
+        let body = '';
+        let done = false;
+        res.on('data', (chunk) => {
+          if (done) return;
+          body += chunk;
+          const m = body.match(/"lengthSeconds":"(\d+)"/);
+          if (m && m[1]) {
+            done = true;
+            res.destroy();
+            resolve(parseInt(m[1], 10));
+          } else if (body.length > 1600000) {
+            body = body.slice(-100000);
+          }
+        });
+        res.on('end', () => {
+          if (done) return;
+          const m = body.match(/"lengthSeconds":"(\d+)"/);
+          resolve(m && m[1] ? parseInt(m[1], 10) : null);
+        });
+      }
+    );
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+  });
+}
+
+function focusMediaAndPressDown(targetHint) {
+  const safeHint = String(targetHint || 'YouTube').replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'YouTube';
+  const psScript = `
+$sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo);'
+$t = Add-Type -MemberDefinition $sig -Name Win32ScrollNext -Namespace JMVertex -PassThru
+$p = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match "Shorts|YouTube|${safeHint}" } | Select-Object -First 1
+if ($p) {
+  $null = $t::ShowWindow($p.MainWindowHandle, 9)
+  $null = $t::SetForegroundWindow($p.MainWindowHandle)
+  Start-Sleep -Milliseconds 140
+  $t::keybd_event(0x28, 0x50, 0, 0)
+  Start-Sleep -Milliseconds 35
+  $t::keybd_event(0x28, 0x50, 2, 0)
+  Write-Output "SCROLLED"
+}
+`;
+  return runPowerShellEncoded(psScript, 3000);
+}
+
+function stopAndCloseMediaTab(targetHint) {
+  const safeHint = String(targetHint || 'YouTube').replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'YouTube';
+  const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+$sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo);'
+$t = Add-Type -MemberDefinition $sig -Name Win32StopMedia -Namespace JMVertexStop -PassThru
+$t::keybd_event(0xB2, 0, 0, 0)
+Start-Sleep -Milliseconds 25
+$t::keybd_event(0xB2, 0, 2, 0)
+$p = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match "Shorts|YouTube|${safeHint}" } | Select-Object -First 1
+if ($p) {
+  $null = $t::SetForegroundWindow($p.MainWindowHandle)
+  Start-Sleep -Milliseconds 140
+  [System.Windows.Forms.SendKeys]::SendWait("^w")
+}
+`;
+  runPowerShellEncoded(psScript, 3500);
+}
+
+function clearAllDurationTimers() {
+  if (activeElectronStopTimer) {
+    clearTimeout(activeElectronStopTimer);
+    activeElectronStopTimer = null;
+  }
+  if (activeElectronScrollTimer) {
+    clearTimeout(activeElectronScrollTimer);
+    activeElectronScrollTimer = null;
+  }
+  if (activeElectronAlertGraceTimer) {
+    clearTimeout(activeElectronAlertGraceTimer);
+    activeElectronAlertGraceTimer = null;
+  }
+}
+
+function broadcastDurationEvent(channel, payload) {
+  if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+    dashboardWindow.webContents.send(channel, payload);
+  }
+  if (avatarWindow && !avatarWindow.isDestroyed()) {
+    avatarWindow.webContents.send(channel, payload);
+  }
+}
+
+function parseElectronDurationSeconds(text) {
+  if (!text) return 0;
+  const wordNums = {
+    a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5,
+    six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11,
+    twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, twenty: 20,
+    thirty: 30, forty: 40, fifty: 50, sixty: 60,
+  };
+  const m = String(text).match(
+    /\b(?:for\s+)?(\d+|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
+  );
+  if (!m) return 0;
+  const tok = m[1].toLowerCase().replace(/\s+/g, ' ').trim();
+  let val = /^\d+$/.test(tok) ? parseInt(tok, 10) : (tok.startsWith('half ') ? 0.5 : (wordNums[tok] || 0));
+  const unit = m[2].toLowerCase();
+  if (unit.startsWith('min')) val *= 60;
+  else if (unit.startsWith('h')) val *= 3600;
+  return Math.max(0, Math.round(val));
+}
+
+function scheduleElectronFallbackTimers(targetHint, durationSeconds, autoScroll) {
+  clearAllDurationTimers();
+  const startedAt = Date.now();
+  const sessionEndMs = durationSeconds > 0 ? startedAt + durationSeconds * 1000 : 0;
+  activeDurationContext = { targetHint, durationSeconds, autoScroll, startedAt, sessionEndMs };
+
+  if (autoScroll && process.platform === 'win32') {
+    const scheduleNextScroll = async (initialWaitMs) => {
+      activeElectronScrollTimer = setTimeout(async () => {
+        if (!activeDurationContext || !activeDurationContext.autoScroll) return;
+        if (sessionEndMs > 0 && Date.now() >= sessionEndMs - 1000) return;
+
+        let waitMs = 20000;
+        try {
+          const activeUrl = getBrowserActiveUrl();
+          const m = activeUrl.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]{11})/);
+          if (m && m[1]) {
+            const lenSec = await fetchShortLengthSeconds(m[1]);
+            if (lenSec && lenSec >= 5 && lenSec <= 120) {
+              // Wait approximately the current Short's remaining playback time before scrolling Down
+              waitMs = Math.max(6000, (lenSec - 2) * 1000);
+            }
+          }
+        } catch {}
+
+        if (sessionEndMs > 0) {
+          const remaining = sessionEndMs - Date.now();
+          if (remaining <= 1500) return;
+          waitMs = Math.min(waitMs, remaining - 500);
+        }
+
+        activeElectronScrollTimer = setTimeout(() => {
+          if (!activeDurationContext || !activeDurationContext.autoScroll) return;
+          if (sessionEndMs > 0 && Date.now() >= sessionEndMs - 500) return;
+          focusMediaAndPressDown(targetHint);
+          scheduleNextScroll(2000);
+        }, Math.max(2000, waitMs));
+      }, initialWaitMs);
+    };
+    // Initial 3s settle after browser opens before measuring first Short duration
+    scheduleNextScroll(3000);
+  }
+
+  if (durationSeconds > 0 && process.platform === 'win32') {
+    const graceSeconds = 20;
+    activeElectronStopTimer = setTimeout(() => {
+      if (activeElectronScrollTimer) {
+        clearTimeout(activeElectronScrollTimer);
+        activeElectronScrollTimer = null;
+      }
+      activeElectronStopTimer = null;
+
+      // Bring companion chatbox forward to alert the user: Continue or Close
+      try {
+        if (avatarWindow && !avatarWindow.isDestroyed()) {
+          avatarWindow.show();
+          avatarWindow.setAlwaysOnTop(true, 'screen-saver');
+          avatarWindow.webContents.send('companion:sync-state', { chatboxOpen: true, avatarState: 'Approval Required' });
+        }
+      } catch {}
+
+      broadcastDurationEvent('companion:duration-alert', {
+        targetHint,
+        durationSeconds,
+        graceSeconds,
+        expiresAtEpoch: Date.now() + graceSeconds * 1000,
+        autoScroll,
+      });
+
+      // Auto-close playback if no reply arrives within the grace window
+      activeElectronAlertGraceTimer = setTimeout(() => {
+        activeElectronAlertGraceTimer = null;
+        activeDurationContext = null;
+        stopAndCloseMediaTab(targetHint);
+        broadcastDurationEvent('companion:duration-resolved', {
+          action: 'auto_closed',
+          targetHint,
+          reason: `No command received within ${graceSeconds}s; closed automatically.`,
+        });
+      }, graceSeconds * 1000);
+    }, durationSeconds * 1000);
+  }
+}
 
 // -- Destination-Based Desktop Movement & Launch Pipeline ---------------------
 ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
   const { appId, displayName, rawCommand, pathChoice, targetKind, query, actionType } = payload;
   const targetQuery = rawCommand || displayName || appId || '';
+  const fallbackDurationSec = parseElectronDurationSeconds(targetQuery);
+  const cleanedTargetQuery = targetQuery
+    .replace(/\s+(?:for\s+)?(?:\d+|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s*[?.!]*$/i, '')
+    .trim();
+  const isShortsOrReels = /\b(?:yt\s*shorts|youtube\s*shorts|shorts|yt\s*reels|youtube\s*reels|reels)\b/i.test(cleanedTargetQuery);
 
   // Extract effective query and actionType if not explicitly supplied
   let effectiveQuery = query || '';
   let effectiveActionType = actionType || 'open';
   if (!effectiveQuery) {
-    const playMatch = targetQuery.match(/\bplay\s+(.+?)(?:\s+on\s+(?:youtube|spotify)|\s*$)/i);
-    const searchMatch = targetQuery.match(/\bsearch\s+(.+?)(?:\s+on\s+(?:youtube|spotify)|\s*$)/i);
-    if (playMatch) {
-      effectiveQuery = playMatch[1].replace(/\b(?:on\s+youtube|on\s+spotify)\b/i, '').trim();
+    if (isShortsOrReels) {
+      effectiveQuery = 'yt shorts';
       effectiveActionType = 'play';
-    } else if (searchMatch) {
-      effectiveQuery = searchMatch[1].replace(/\b(?:on\s+youtube|on\s+spotify)\b/i, '').trim();
-      effectiveActionType = 'search';
+    } else {
+      const playMatch = cleanedTargetQuery.match(/\b(?:play|stream|watch|scroll)\s+(.+?)(?:\s+on\s+(?:youtube|spotify)|\s*$)/i);
+      const searchMatch = cleanedTargetQuery.match(/\bsearch\s+(.+?)(?:\s+on\s+(?:youtube|spotify)|\s*$)/i);
+      if (playMatch) {
+        effectiveQuery = playMatch[1].replace(/\b(?:on\s+youtube|on\s+spotify)\b/i, '').trim();
+        effectiveActionType = 'play';
+      } else if (searchMatch) {
+        effectiveQuery = searchMatch[1].replace(/\b(?:on\s+youtube|on\s+spotify)\b/i, '').trim();
+        effectiveActionType = 'search';
+      }
     }
   }
+  effectiveQuery = effectiveQuery
+    .replace(/\s+(?:for\s+)?(?:\d+|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s*[?.!]*$/i, '')
+    .trim();
 
   console.log(`[Electron] Starting destination-based task for "${targetQuery}" query="${effectiveQuery}" actionType="${effectiveActionType}" in ${executionMode} mode (kind: ${targetKind || 'auto'})`);
 
@@ -522,6 +900,9 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
     });
 
     const launchResult = await launchApp(webAppEntry.id, { query: effectiveQuery, actionType: effectiveActionType });
+    if (launchResult.success && (fallbackDurationSec > 0 || isShortsOrReels)) {
+      scheduleElectronFallbackTimers(webAppEntry.displayName, fallbackDurationSec, isShortsOrReels);
+    }
     const finalPhase = launchResult.success ? 'success' : 'failed';
     const finalMessage = launchResult.message || (launchResult.success ? `Opened ${launchResult.displayName}` : (launchResult.error || 'Failed to open web application'));
 
@@ -1100,6 +1481,45 @@ ipcMain.handle('companion:wake-avatar', () => {
   return true;
 });
 
+ipcMain.handle('companion:execute-local-automation', async (_event, rawCommand) => {
+  return executeLocalAutomation(String(rawCommand || ''));
+});
+
+ipcMain.handle('companion:start-duration-watch', (_event, data = {}) => {
+  const targetHint = data.targetHint || 'YouTube';
+  const durationSeconds = Number(data.durationSeconds || 0);
+  const autoScroll = Boolean(data.autoScroll);
+  scheduleElectronFallbackTimers(targetHint, durationSeconds, autoScroll);
+  return true;
+});
+
+ipcMain.handle('companion:duration-alert-response', (_event, payload = {}) => {
+  const decision = payload.decision || 'close';
+  if (activeElectronAlertGraceTimer) {
+    clearTimeout(activeElectronAlertGraceTimer);
+    activeElectronAlertGraceTimer = null;
+  }
+  const ctx = activeDurationContext || { targetHint: 'YouTube', durationSeconds: 600, autoScroll: false };
+  if (decision === 'continue') {
+    const nextSeconds = Number(payload.extendSeconds) || ctx.durationSeconds || 600;
+    scheduleElectronFallbackTimers(ctx.targetHint, nextSeconds, ctx.autoScroll);
+    broadcastDurationEvent('companion:duration-resolved', {
+      action: 'continued',
+      targetHint: ctx.targetHint,
+      durationSeconds: nextSeconds,
+    });
+    return { success: true, action: 'continued', durationSeconds: nextSeconds };
+  }
+  activeDurationContext = null;
+  clearAllDurationTimers();
+  stopAndCloseMediaTab(ctx.targetHint);
+  broadcastDurationEvent('companion:duration-resolved', {
+    action: 'closed',
+    targetHint: ctx.targetHint,
+  });
+  return { success: true, action: 'closed' };
+});
+
 ipcMain.handle('companion:set-chatbox-open', (_event, isOpen) => {
   if (!avatarWindow || avatarWindow.isDestroyed()) return false;
   const [currX, currY] = avatarWindow.getPosition();
@@ -1178,6 +1598,10 @@ ipcMain.handle('companion:sync-state', (_event, data) => {
 
 app.whenReady().then(() => {
   console.log('[Electron] Application ready. Initializing Dashboard, Avatar, and System Tray...');
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.jmvertex.aicompanion');
+    refreshDesktopShortcutIcon();
+  }
   ensurePythonBackendRunning();
   createDashboardWindow();
   createAvatarWindow();
@@ -1214,11 +1638,8 @@ app.on('before-quit', () => {
 });
 
 app.on('before-quit', () => {
-  if (pythonBackendProcess && !pythonBackendProcess.killed) {
-    try {
-      pythonBackendProcess.kill();
-    } catch {}
-  }
+  clearAllDurationTimers();
+  stopPort8000Backend();
 });
 
 app.on('window-all-closed', () => {

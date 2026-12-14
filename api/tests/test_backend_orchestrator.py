@@ -206,7 +206,7 @@ class TestTaskOrchestrator(unittest.TestCase):
         self.assertEqual(task["status"], "pending")
         self.assertEqual(task["intent"], "open_application")
         self.assertEqual(len(task["steps"]), 1)
-        self.assertEqual(task["steps"][0]["target"], "Notepad")
+        self.assertEqual(task["steps"][0]["target"], "app_notepad")
 
     def test_create_task_unsupported_command(self):
         task = self.orchestrator.create_task(

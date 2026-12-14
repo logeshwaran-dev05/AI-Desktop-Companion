@@ -187,6 +187,77 @@ function LaunchBanner({ result, onCancel }: { result: LaunchResult; onCancel?: (
   )
 }
 
+function DurationAlertCard({
+  alert,
+  secondsLeft,
+  onContinue,
+  onClose,
+}: {
+  alert: import('./companion').DurationAlertInfo
+  secondsLeft: number
+  onContinue: () => void
+  onClose: () => void
+}) {
+  const mins = Math.max(1, Math.round(alert.durationSeconds / 60))
+  const extendLabel = alert.durationSeconds >= 60 ? `${mins} min` : `${alert.durationSeconds}s`
+  return (
+    <div
+      style={{
+        background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(239, 68, 68, 0.14))',
+        border: '1px solid rgba(245, 158, 11, 0.7)',
+        borderRadius: 12,
+        padding: '12px 14px',
+        margin: '8px 0',
+        boxShadow: '0 4px 16px rgba(245, 158, 11, 0.2)',
+      }}
+      role="alertdialog"
+      aria-live="assertive"
+    >
+      <div style={{ fontWeight: 700, fontSize: 13, color: '#fbbf24' }}>
+        ⏱️ Time&apos;s up on {alert.targetHint}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--mc-text-main)', marginTop: 4 }}>
+        Continue for another <strong>{extendLabel}</strong> or close now? Auto-closing in{' '}
+        <strong>{Math.max(0, secondsLeft)}s</strong> if no command is received.
+      </div>
+      <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+        <button
+          type="button"
+          onClick={onContinue}
+          style={{
+            background: '#10b981',
+            color: '#fff',
+            border: 'none',
+            borderRadius: 6,
+            padding: '6px 12px',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          ▶ Continue (+{extendLabel})
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          style={{
+            background: '#ef4444',
+            color: '#fff',
+            border: 'none',
+            borderRadius: 6,
+            padding: '6px 12px',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          ✕ Close Now
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // ── App Component ─────────────────────────────────────────────────────────────
 
 export default function App() {
@@ -271,6 +342,12 @@ export default function App() {
   const returnHomeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [launchState, setLaunchState] = useState<LaunchState>('idle')
   const [currentLaunchResult, setCurrentLaunchResult] = useState<LaunchResult | null>(null)
+
+  // ── Timed Media Alert & Extension state ──
+  const [durationAlert, setDurationAlert] = useState<import('./companion').DurationAlertInfo | null>(null)
+  const [durationGraceLeft, setDurationGraceLeft] = useState<number>(20)
+  const durationAlertRef = useRef<import('./companion').DurationAlertInfo | null>(null)
+  durationAlertRef.current = durationAlert
 
   // ── Auto-Updater & Software Versioning ──
   const [updateInfo, setUpdateInfo] = useState<import('./companion').UpdateInfo | null>(null)
@@ -451,12 +528,52 @@ export default function App() {
         if (mode) setExecutionMode(mode)
       })
 
+      const cleanupDurationAlert = window.companionAPI.onDurationAlert?.((info) => {
+        setDurationAlert(info)
+        setDurationGraceLeft(Math.max(1, Math.ceil((info.expiresAtEpoch - Date.now()) / 1000)))
+        setIsChatboxOpen(true)
+        setAvatarState('Approval Required')
+        const durText = info.durationSeconds >= 60 ? `${Math.round(info.durationSeconds / 60)} minutes` : `${info.durationSeconds} seconds`
+        voiceService.speakResponse(`Your ${durText} session on ${info.targetHint} is up. Say continue to keep watching, or close to stop.`)
+      })
+
+      const cleanupDurationResolved = window.companionAPI.onDurationResolved?.((res) => {
+        setDurationAlert(null)
+        const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        const msgText =
+          res.action === 'continued'
+            ? `▶ Extended ${res.targetHint || 'session'} for another ${Math.round((res.durationSeconds || 600) / 60) >= 1 && (res.durationSeconds || 0) >= 60 ? `${Math.round((res.durationSeconds || 600) / 60)} min` : `${res.durationSeconds}s`}.`
+            : res.action === 'auto_closed'
+            ? `⏹ Closed ${res.targetHint || 'media'} automatically (no command received).`
+            : `⏹ Closed ${res.targetHint || 'media'} cleanly.`
+        setMessages((prev) => [...prev, { id: Date.now() + Math.random(), author: 'Companion', text: msgText, time: timeNow }])
+        setAvatarState(res.action === 'continued' ? 'Success' : 'Idle')
+      })
+
       return () => {
         cleanup()
         if (cleanupMove) cleanupMove()
         if (cleanupProgress) cleanupProgress()
+        if (cleanupDurationAlert) cleanupDurationAlert()
+        if (cleanupDurationResolved) cleanupDurationResolved()
       }
     }
+  }, [])
+
+  useEffect(() => {
+    if (!durationAlert) return
+    const tick = setInterval(() => {
+      const rem = Math.max(0, Math.ceil((durationAlert.expiresAtEpoch - Date.now()) / 1000))
+      setDurationGraceLeft(rem)
+    }, 500)
+    return () => clearInterval(tick)
+  }, [durationAlert])
+
+  const handleDurationDecision = useCallback(async (decision: 'continue' | 'close', extendSeconds?: number) => {
+    if (!durationAlertRef.current) return
+    const targetExt = extendSeconds || durationAlertRef.current.durationSeconds || 600
+    setDurationAlert(null)
+    await window.companionAPI?.respondDurationAlert?.(decision, targetExt)
   }, [])
 
   // Cleanup mic & voice on unmount
@@ -575,6 +692,18 @@ export default function App() {
     rawText: string,
     specificChoice?: { name: string; path: string }
   ) => {
+    if (durationAlertRef.current) {
+      const low = rawText.trim().toLowerCase()
+      if (/\b(continue|yes|extend|more|keep|resume|yep|yeah)\b/.test(low)) {
+        await handleDurationDecision('continue')
+        return
+      }
+      if (/\b(close|stop|no|exit|quit|end|cancel)\b/.test(low)) {
+        await handleDurationDecision('close')
+        return
+      }
+    }
+
     // When a task is launched from the floating chatbox, collapse it so Doraemon travels alone
     if (isChatboxOpen) {
       setIsChatboxOpen(false)
@@ -671,26 +800,116 @@ export default function App() {
 
     let taskResult: import('./companion').DesktopTaskResult | null = null
 
+    const typoPreCheck = rawText
+      .trim()
+      .replace(/\bnote\s+pad\b/gi, 'notepad')
+      .replace(/\bchat\s+gpt\b/gi, 'chatgpt')
+      .replace(/\byou\s+tube\b/gi, 'youtube')
+      .replace(/\bwhats\s+app\b/gi, 'whatsapp')
+      .replace(/\b(?:notpad|notepd|noteapd|notepda)\b/gi, 'notepad')
+      .replace(/\b(?:adn|nad|abd)\b/gi, 'and')
+      .replace(/\b(?:thne|tehn)\b/gi, 'then')
+      .replace(/\b(?:opne|opn|oepn|opem)\b/gi, 'open')
+      .replace(/\b(?:tpye|teyp|teype|tyep|typr)\b/gi, 'type')
+      .replace(/\b(?:wirte|wriet|wtire)\b/gi, 'write')
+      .replace(/\b(?:serch|saerch|seach)\b/gi, 'search')
+      .replace(/\b(?:paly|plya)\b/gi, 'play')
+      .replace(/\b(?:aks|sak)\b/gi, 'ask')
+      .replace(/\b(?:psate|paset|patse|pste)\b/gi, 'paste')
+      .replace(/\b(?:coyp|cpoy|coopy)\b/gi, 'copy')
+      .replace(/\b(?:vist|vsit)\b/gi, 'visit')
+      .replace(/\b(?:mial|emial)\b/gi, 'mail')
+      .replace(/\b(?:gmal|gamil)\b/gi, 'gmail')
+      .replace(/\bleve(?=\s+(?:mail|e-?mail|letter|application|request)\b)/gi, 'leave')
+
+    const isMultiClause =
+      !specificChoice &&
+      (/\b(?:and)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|copy|get\s+(?:the\s+)?info(?:rmation)?|notepad|calc(?:ulator)?|chrome|edge|paint|code|vscode|youtube|spotify|whatsapp|gmail|mail)\b|[;&]|(?:\bthen\b|\bafter\s+that\b|\bnext\b)|,\s*(?:open|launch|start|play|search|type|write|calc(?:ulator)?|notepad|chrome|paint)/i.test(
+        typoPreCheck
+      ))
+
+    const shouldRunLocalFallback =
+      !specificChoice &&
+      (isMultiClause || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|gpt|chatgpt|gemini|claude|gmail)\b/i.test(typoPreCheck))
+
     const isHumanActivityCmd =
       !specificChoice &&
-      /\b(ask|tell|prompt|loop\s+download|batch\s+download|download\s+all|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit)\b|\band\s+(?:type|write|enter|ask|click|play|paste)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
-        rawText.trim()
-      )
+      (isMultiClause ||
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+          typoPreCheck
+        ))
 
     if (isHumanActivityCmd) {
+      const normalizedCmd = /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(rawText.trim())
+        ? `send an email to ${rawText.trim()}`
+        : rawText.trim()
+
+      const runElectronLocalFallback = async (reason?: string) => {
+        if (!shouldRunLocalFallback) return
+        if (window.companionAPI?.executeLocalAutomation) {
+          try {
+            const localRes = await window.companionAPI.executeLocalAutomation(normalizedCmd)
+            taskResult = {
+              success: Boolean(localRes?.success),
+              verified: Boolean(localRes?.verified),
+              displayName: localRes?.displayName || displayName,
+              mode: 'real',
+              taskState: localRes?.success ? 'success' : 'failed',
+              executionMode: 'real',
+              error: localRes?.success ? undefined : localRes?.error || reason || 'Local automation could not complete the command.',
+              targetInfo: {
+                foundShortcut: Boolean(localRes?.success),
+                shortcutPath: null,
+                destination: { x: 0, y: 0 },
+                destinationType: 'taskbar-fallback',
+                explanation: localRes?.explanation || (localRes?.success ? `${localRes.displayName || displayName} completed.` : localRes?.error || reason || ''),
+              },
+            }
+            return
+          } catch (localErr) {
+            console.warn('[App] Local automation fallback failed:', localErr)
+          }
+        }
+        if (isMultiClause || shouldRunLocalFallback) {
+          taskResult = {
+            success: false,
+            verified: false,
+            displayName,
+            mode: 'real',
+            taskState: 'failed',
+            executionMode: 'real',
+            error: reason || 'Automation backend is unavailable to process this command.',
+            targetInfo: {
+              foundShortcut: false,
+              shortcutPath: null,
+              destination: { x: 0, y: 0 },
+              destinationType: 'taskbar-fallback',
+              explanation: reason || 'Automation backend is unavailable to process this command.',
+            },
+          }
+        }
+      }
+
       try {
-        const normalizedCmd = /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(rawText.trim())
-          ? `send an email to ${rawText.trim()}`
-          : rawText.trim()
-        const backendResp = await fetch('http://127.0.0.1:8000/tasks/run', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: normalizedCmd,
-            auto_approve: true,
-            timeout_seconds: 30,
-          }),
-        })
+        const fetchBackend = async () => {
+          return fetch('http://127.0.0.1:8000/tasks/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: normalizedCmd,
+              auto_approve: true,
+              timeout_seconds: isMultiClause ? 45 : 30,
+            }),
+          })
+        }
+        let backendResp: Response
+        try {
+          backendResp = await fetchBackend()
+        } catch {
+          // Wait briefly in case uvicorn is warming up before falling back locally
+          await new Promise((r) => setTimeout(r, 400))
+          backendResp = await fetchBackend()
+        }
         if (backendResp.ok) {
           const data = await backendResp.json()
           if (data && (data.status === 'completed' || data.requires_clarification)) {
@@ -699,10 +918,20 @@ export default function App() {
               data.result?.verification?.details?.captured_text ||
               data.result?.verification?.details?.copied_text ||
               ''
+            const durSecs = data.result?.verification?.details?.duration_seconds
+            const isAutoScroll = Boolean(data.result?.verification?.details?.auto_scroll_enabled)
+            if (durSecs && window.companionAPI?.startDurationWatch) {
+              window.companionAPI.startDurationWatch({
+                targetHint: data.selected_application || displayName || 'YouTube',
+                durationSeconds: Number(durSecs),
+                autoScroll: isAutoScroll,
+              })
+            }
+            const timerNote = durSecs ? `\n⏱️ Auto-stop timer active for ${durSecs}s.` : ''
             const replyMsg =
-              data.clarification_question ||
+              (data.clarification_question ||
               data.message ||
-              `Completed ${data.steps?.length || 1}-step workflow.`
+              `Completed ${data.steps?.length || 1}-step workflow.`) + timerNote
             taskResult = {
               success: true,
               verified: true,
@@ -721,10 +950,16 @@ export default function App() {
             if (data.requires_clarification && data.clarification_question) {
               ttsService.speakClarification(data.clarification_question)
             }
+          } else if (data && (isMultiClause || (data.steps && data.steps.length > 1) || data.status === 'failed')) {
+            const failMsg = data.error || data.message || 'Multi-step command execution failed.'
+            await runElectronLocalFallback(failMsg)
           }
+        } else if (shouldRunLocalFallback) {
+          await runElectronLocalFallback(`Automation backend returned HTTP ${backendResp.status}.`)
         }
       } catch (backendErr) {
-        console.warn('[App] Python multi-step backend unreachable, falling back to Electron launcher:', backendErr)
+        console.warn('[App] Python multi-step backend unreachable:', backendErr)
+        await runElectronLocalFallback('Python automation backend on port 8000 is unreachable.')
       }
     }
 
@@ -735,7 +970,7 @@ export default function App() {
         taskResult = await window.companionAPI.startDesktopTask({
           appId,
           displayName,
-          query,
+          query: query || intent?.query,
           actionType,
           rawCommand,
           pathChoice: specificChoice?.path,
@@ -848,6 +1083,12 @@ export default function App() {
       setCurrentLaunchResult(result)
       setAvatarState('Success')
 
+      const backendReply = taskResult.targetInfo?.destinationType === 'taskbar-fallback'
+        ? taskResult.targetInfo.explanation
+        : null
+      if (backendReply) {
+        setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: backendReply, time: timeStr }])
+      }
       ttsService.speakSuccess(taskResult.displayName)
       setTasks((prev) => [...prev, { id: Date.now() + 2, title: rawText, status: 'Completed', time: timeStr, launchResult: result }])
 
@@ -877,6 +1118,9 @@ export default function App() {
       setLaunchState('failed')
       setCurrentLaunchResult(result)
       setAvatarState('Error')
+      if (!taskResult.targetInfo || taskResult.targetInfo.destinationType === 'taskbar-fallback') {
+        setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: `⚠️ ${failureReason}`, time: timeStr }])
+      }
       ttsService.speakFailure(taskResult.displayName)
 
       setTasks((prev) => [...prev, { id: Date.now() + 2, title: rawText, status: 'Failed', time: timeStr, launchResult: result }])
@@ -1352,6 +1596,16 @@ export default function App() {
                   ))
                 )}
 
+                {/* Active Duration Alert Prompt (Continue or Auto-Close) */}
+                {durationAlert && (
+                  <DurationAlertCard
+                    alert={durationAlert}
+                    secondsLeft={durationGraceLeft}
+                    onContinue={() => handleDurationDecision('continue')}
+                    onClose={() => handleDurationDecision('close')}
+                  />
+                )}
+
                 {/* Voice recording card if listening */}
                 {(isVoiceRecording || voiceTranscript) && (
                   <div className="chat-voice-card">
@@ -1615,6 +1869,14 @@ export default function App() {
 
         {/* Dynamic Content Views */}
         <div className="mc-scroll-area">
+          {durationAlert && (
+            <DurationAlertCard
+              alert={durationAlert}
+              secondsLeft={durationGraceLeft}
+              onContinue={() => handleDurationDecision('continue')}
+              onClose={() => handleDurationDecision('close')}
+            />
+          )}
           {/* ════ SOFTWARE AUTO-UPDATE BANNER ════ */}
           {((updateInfo && updateInfo.updateAvailable) || isUpdateReadyToRestart) && (
             <div

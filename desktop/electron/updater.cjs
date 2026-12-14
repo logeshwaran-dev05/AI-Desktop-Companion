@@ -16,6 +16,9 @@ const { exec } = require('child_process');
 
 const PRIMARY_VERSION_URL = 'https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/version.json';
 const FALLBACK_VERSION_URL = 'https://logeshwaran-dev05.github.io/AI-Desktop-Companion/version.json';
+const PRIMARY_PAYLOAD_URL = 'https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip';
+const FALLBACK_PAYLOAD_URL = 'https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip';
+const FALLBACK_MANUAL_URL = 'https://logeshwaran-dev05.github.io/AI-Desktop-Companion/';
 
 /**
  * Returns current installed version from local version.json
@@ -110,7 +113,8 @@ async function checkForUpdates() {
     currentVersion,
     remoteVersion,
     releaseNotes: remoteInfo.releaseNotes || 'Automatic background improvements.',
-    downloadUrl: remoteInfo.downloadUrl || '',
+    downloadUrl: remoteInfo.downloadUrl || PRIMARY_PAYLOAD_URL,
+    fallbackDownloadUrl: remoteInfo.fallbackDownloadUrl || FALLBACK_PAYLOAD_URL,
   };
 }
 
@@ -159,7 +163,14 @@ function downloadFile(url, destPath) {
  * whether it's default AppData or a custom path, avoiding any permission problems.
  */
 async function downloadAndApplyUpdate(updateInfo) {
-  if (!updateInfo || !updateInfo.downloadUrl) {
+  const candidateUrls = [
+    updateInfo && updateInfo.downloadUrl,
+    updateInfo && updateInfo.fallbackDownloadUrl,
+    PRIMARY_PAYLOAD_URL,
+    FALLBACK_PAYLOAD_URL,
+  ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
+
+  if (candidateUrls.length === 0) {
     return {
       success: false,
       error: 'Download URL missing from update metadata.',
@@ -170,11 +181,23 @@ async function downloadAndApplyUpdate(updateInfo) {
   const appRoot = path.resolve(__dirname, '..', '..');
 
   try {
-    console.log(`[Updater] Downloading silent update from: ${updateInfo.downloadUrl}`);
-    await downloadFile(updateInfo.downloadUrl, tempZip);
-
-    if (!fs.existsSync(tempZip) || fs.statSync(tempZip).size < 1000) {
-      throw new Error('Downloaded update file is invalid or empty.');
+    let lastDownloadErr = null;
+    for (const url of candidateUrls) {
+      try {
+        console.log(`[Updater] Downloading silent update from: ${url}`);
+        await downloadFile(url, tempZip);
+        if (fs.existsSync(tempZip) && fs.statSync(tempZip).size >= 1000) {
+          lastDownloadErr = null;
+          break;
+        }
+        lastDownloadErr = new Error('Downloaded update file is invalid or empty.');
+      } catch (err) {
+        lastDownloadErr = err;
+        console.warn(`[Updater] Download attempt failed for ${url}:`, err.message);
+      }
+    }
+    if (lastDownloadErr) {
+      throw lastDownloadErr;
     }
 
     console.log(`[Updater] Silently extracting update to: ${appRoot}`);
@@ -238,4 +261,5 @@ module.exports = {
   checkForUpdates,
   downloadAndApplyUpdate,
   runSilentAutoUpdate,
+  FALLBACK_MANUAL_URL,
 };

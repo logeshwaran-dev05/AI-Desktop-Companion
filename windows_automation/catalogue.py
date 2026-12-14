@@ -79,9 +79,12 @@ class ApplicationCatalogue:
         clean_query = query.strip()
         norm_query = normalize_app_name(clean_query)
 
-        # 1. Exact match by app_id
+        # 1. Exact match by app_id (supporting optional 'app_' prefix normalization)
         if clean_query in self._records_by_id:
             rec = self._records_by_id[clean_query]
+            return self._validate_and_return_match(norm_query, rec, verify_existence=verify_existence)
+        if clean_query.lower().startswith("app_") and clean_query[4:] in self._records_by_id:
+            rec = self._records_by_id[clean_query[4:]]
             return self._validate_and_return_match(norm_query, rec, verify_existence=verify_existence)
 
         # 2. Exact match by normalized display name

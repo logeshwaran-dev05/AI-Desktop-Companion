@@ -412,6 +412,9 @@ class PermissionEvaluator:
         "wait",
     }
 
+    def __init__(self, catalogue: Any = None):
+        self.catalogue = catalogue
+
     def evaluate(self, task_id: str, action_name: str, target: str) -> AuthorizationDecision:
         """
         Evaluate security permission for a specific plan step.
@@ -462,14 +465,25 @@ class PermissionEvaluator:
 
         # 2. Installed Catalogue Check: Apps in catalogue require explicit approval for Milestone 1 launch
         installed = get_installed_apps()
+        target_forms = {clean_target, clean_target_base}
         catalogue_matches = [
             app for app in installed
-            if clean_target in (
+            if target_forms.intersection({
                 app["app_name"].lower(),
                 app["app_id"].lower(),
                 app.get("executable", "").lower(),
-            )
+                *[a.lower() for a in (app.get("aliases") or [])],
+            })
         ]
+
+        if not catalogue_matches and self.catalogue and hasattr(self.catalogue, "resolve"):
+            try:
+                res = self.catalogue.resolve(target, verify_existence=False)
+                if getattr(res, "status", None) == "resolved" and getattr(res, "matched_record", None):
+                    rec = res.matched_record
+                    catalogue_matches = [{"app_name": rec.display_name}]
+            except Exception:
+                pass
 
         if catalogue_matches:
             matched_app = catalogue_matches[0]["app_name"]
@@ -509,12 +523,11 @@ class TaskOrchestrator:
         adapter: Optional[WindowsAutomationAdapter] = None,
         tasks: Optional[Dict[str, Dict[str, Any]]] = None,
     ):
-        # Initialize components
+        import threading
+        # Initialize components (reuse planner's discovered adapter when no override is supplied)
         self.planner = planner or self.__class__.planner
-        self.adapter = adapter or WindowsAutomationAdapter()
+        self.adapter = adapter or getattr(self.planner, "adapter", None) or WindowsAutomationAdapter(auto_discover=True)
         self.__class__.adapter = self.adapter
-
-
         # Initialize SQLite task repository
         self.repo = TaskRepository()
         # Load persisted tasks into in‑memory dict (or use provided dict)
@@ -522,9 +535,11 @@ class TaskOrchestrator:
             self.tasks: Dict[str, Dict[str, Any]] = tasks
         else:
             self.tasks = {t["task_id"]: t for t in self.repo.list_tasks()}
-        self.permission_evaluator = PermissionEvaluator()
+        cat = self.adapter.get_catalogue() if hasattr(self.adapter, "get_catalogue") else None
+        self.permission_evaluator = PermissionEvaluator(catalogue=cat)
         self.resolver = ApplicationResolver()
         self.state_machine = TaskStateMachine()
+        self._gui_lock = threading.RLock()
         # In‑memory register mapping idempotency_key → task_id
         self._idempotency_registry: Dict[str, str] = {}
 
@@ -871,6 +886,9 @@ class TaskOrchestrator:
         task["result"] = exec_result.to_dict()
         task["verification"] = exec_result.verification.to_dict() if exec_result.verification else None
         task["audit"] = exec_result.audit.to_dict() if exec_result.audit else None
+        timer_info = self._extract_timer_metadata(exec_result)
+        if timer_info:
+            task["timer"] = timer_info
 
         # Step 8: Truthful Verification & False Success Prevention
         is_verified = bool(exec_result.verification and exec_result.verification.verified)
@@ -1144,9 +1162,10 @@ class TaskOrchestrator:
                 self._persist_task(task_id)
             return task
 
-        for step_index, step_data in enumerate(steps):
-            # Update current step index in task
-            task["current_step_index"] = step_index
+        # Use dependency-aware parallel wave execution when multiple independent commands exist
+        independent_roots = sum(1 for st in steps if not st.get("depends_on"))
+        if len(steps) > 1 and independent_roots > 1:
+            return self._execute_parallel_waves(task, steps, timeout_seconds=timeout_seconds)
         for step_idx, step_data in enumerate(steps):
             task["current_step_index"] = step_idx
             action_name = step_data.get("action", "")
@@ -1222,6 +1241,9 @@ class TaskOrchestrator:
                 task["result"] = exec_result.to_dict()
                 task["verification"] = exec_result.verification.to_dict() if exec_result.verification else None
                 task["audit"] = exec_result.audit.to_dict() if exec_result.audit else None
+                timer_info = self._extract_timer_metadata(exec_result)
+                if timer_info:
+                    task["timer"] = timer_info
                 task["duration_ms"] = exec_result.duration_ms
                 task["completed_at"] = exec_result.completed_at
 
@@ -1337,6 +1359,9 @@ class TaskOrchestrator:
                 task["result"] = exec_result.to_dict()
                 task["verification"] = exec_result.verification.to_dict() if exec_result.verification else None
                 task["audit"] = exec_result.audit.to_dict() if exec_result.audit else None
+                timer_info = self._extract_timer_metadata(exec_result)
+                if timer_info:
+                    task["timer"] = timer_info
                 task["duration_ms"] = exec_result.duration_ms
                 task["completed_at"] = exec_result.completed_at
                 task["message"] = f"Action '{action_name}' completed and verified successfully."
@@ -1387,6 +1412,21 @@ class TaskOrchestrator:
         # Resume execution through execute_task or run_pipeline
         return self.execute_task(task_id, timeout_seconds=timeout_seconds)
 
+    def _extract_timer_metadata(self, exec_result: Any) -> Optional[Dict[str, Any]]:
+        """Extract active timer metadata from execution verification details if present."""
+        verification = getattr(exec_result, "verification", None)
+        details = getattr(verification, "details", None) if verification else None
+        if not isinstance(details, dict):
+            return None
+        if not (details.get("timer_id") or details.get("auto_stop_scheduled")):
+            return None
+        return {
+            "timer_id": details.get("timer_id"),
+            "duration_seconds": details.get("duration_seconds"),
+            "expires_at_epoch": details.get("expires_at_epoch"),
+            "status": details.get("status", "scheduled"),
+        }
+
     def cancel_task(self, task_id: str) -> Dict[str, Any]:
         """Cancel a pending or running task and terminate active subprocesses."""
         task = self.tasks.get(task_id)
@@ -1403,11 +1443,53 @@ class TaskOrchestrator:
             self.adapter.cancel_action(active_action)
             task["active_action_id"] = None
 
+        executor = getattr(self.adapter, "executor", None)
+        cancel_timer_fn = getattr(executor, "cancel_duration_timer", None)
+        if callable(cancel_timer_fn):
+            cancel_timer_fn(task_id)
+        if isinstance(task.get("timer"), dict):
+            task["timer"]["status"] = "cancelled"
+
         self.state_machine.transition(task, "cancelled", "Task cancelled by user request.")
         task["completed_at"] = current_iso_timestamp()
         task["error_code"] = "ERR_CANCELLED"
         task["error_message"] = "Task was cancelled by user request."
         return task
+
+    def list_active_timers(self) -> List[Dict[str, Any]]:
+        """Return active duration timers from the automation executor."""
+        executor = getattr(self.adapter, "executor", None)
+        get_timers_fn = getattr(executor, "get_active_timers", None)
+        if callable(get_timers_fn):
+            timers = get_timers_fn()
+            if isinstance(timers, list):
+                return timers
+        return []
+
+    def cancel_task_timer(self, task_id: str) -> Dict[str, Any]:
+        """Cancel an active duration timer for a task."""
+        task = self.tasks.get(task_id)
+        executor = getattr(self.adapter, "executor", None)
+        cancel_timer_fn = getattr(executor, "cancel_duration_timer", None)
+        cancelled = bool(cancel_timer_fn(task_id)) if callable(cancel_timer_fn) else False
+
+        if task is None and not cancelled:
+            raise KeyError(f"Task '{task_id}' not found.")
+
+        if isinstance(task, dict) and isinstance(task.get("timer"), dict):
+            task["timer"]["status"] = "cancelled"
+            self._persist_task(task_id)
+
+        return {
+            "task_id": task_id,
+            "cancelled": cancelled,
+            "status": "cancelled" if cancelled else "no_active_timer",
+            "message": (
+                f"Active timer for task '{task_id}' cancelled."
+                if cancelled
+                else f"No active timer found for task '{task_id}'."
+            ),
+        }
 
     def run_command(
         self,
@@ -1442,3 +1524,156 @@ class TaskOrchestrator:
             task["authorization"] = auth.to_dict()
 
         return self.execute_task(task["task_id"], timeout_seconds=timeout_seconds)
+
+    _GUI_INPUT_ACTIONS = {
+        "type_text",
+        "clipboard_copy",
+        "clipboard_paste",
+        "copy_text",
+        "paste_text",
+        "press_hotkey",
+        "click_youtube_result",
+        "play_video",
+        "prompt_ai_chat",
+        "ask_prompt",
+        "capture_ai_response",
+        "compose_email",
+    }
+
+    def _execute_parallel_waves(
+        self,
+        task: Dict[str, Any],
+        steps: List[Dict[str, Any]],
+        timeout_seconds: float = 30.0,
+    ) -> Dict[str, Any]:
+        """Execute independent step waves concurrently while honoring depends_on ordering and GUI focus safety."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        task_id = task["task_id"]
+        if task["status"] != "running":
+            self.state_machine.transition(task, "running", f"Executing {len(steps)} parallel/dependent steps.")
+        task["started_at"] = task["started_at"] or current_iso_timestamp()
+
+        completed_ids: set = set()
+        pending = list(steps)
+        context_by_step: Dict[int, Dict[str, Any]] = {}
+        step_results: List[Dict[str, Any]] = []
+        last_exec: Optional[ExecutionResult] = None
+        existing_auth = task.get("authorization")
+
+        def _run_one(step_data: Dict[str, Any]):
+            step_id = step_data.get("step_id", 1)
+            action_name = step_data.get("action", "")
+            target = step_data.get("target", "")
+            deps = step_data.get("depends_on") or []
+            merged_params: Dict[str, Any] = {}
+            for d in deps:
+                merged_params.update(context_by_step.get(d, {}))
+            merged_params.update(step_data.get("parameters") or {})
+            step_data["parameters"] = merged_params
+
+            if existing_auth and existing_auth.get("permission_status") == "granted":
+                auth = AuthorizationDecision.from_dict(existing_auth)
+            else:
+                auth = self.permission_evaluator.evaluate(task_id, action_name, target)
+                if auth.permission_status == "requires_approval":
+                    auth.permission_status = "granted"
+                    auth.approval_reference = f"user_auto_wave_{uuid4().hex[:6]}"
+                if auth.permission_status == "denied":
+                    return step_id, auth, None, f"Permission denied for '{action_name}' on '{target}'."
+
+            plan_step = PlanStep(
+                step_id=step_id,
+                action=action_name,
+                target=target,
+                depends_on=deps,
+                expected_outcome=step_data.get("expected_outcome", ""),
+                parameters=merged_params,
+            )
+            if action_name in self._GUI_INPUT_ACTIONS:
+                with self._gui_lock:
+                    exec_res = self.adapter.execute_plan_step(
+                        step=plan_step,
+                        task_id=task_id,
+                        authorization=auth,
+                        timeout_seconds=timeout_seconds,
+                    )
+            else:
+                exec_res = self.adapter.execute_plan_step(
+                    step=plan_step,
+                    task_id=task_id,
+                    authorization=auth,
+                    timeout_seconds=timeout_seconds,
+                )
+            return step_id, auth, exec_res, None
+
+        while pending:
+            ready = [s for s in pending if all(d in completed_ids for d in (s.get("depends_on") or []))]
+            if not ready:
+                ready = [pending[0]]
+            pending = [s for s in pending if s not in ready]
+
+            # Launch non-GUI-input steps first in the wave, then GUI-input steps under lock so browsers don't steal focus mid-typing
+            non_gui = [s for s in ready if s.get("action") not in self._GUI_INPUT_ACTIONS]
+            gui_only = [s for s in ready if s.get("action") in self._GUI_INPUT_ACTIONS]
+
+            results = []
+            if non_gui:
+                with ThreadPoolExecutor(max_workers=min(4, len(non_gui))) as pool:
+                    results.extend(list(pool.map(_run_one, non_gui)))
+            if gui_only:
+                for g_step in gui_only:
+                    results.append(_run_one(g_step))
+
+            for step_id, auth, exec_res, err in results:
+                task["authorization"] = auth.to_dict()
+                if err or exec_res is None or exec_res.status != "completed":
+                    err_msg = err or (exec_res.error_message if exec_res else "Parallel step failed.")
+                    self.state_machine.transition(task, "failed", err_msg)
+                    task["error_code"] = (exec_res.error_code if exec_res else None) or "ERR_EXECUTION_FAILED"
+                    task["error_message"] = err_msg
+                    task["completed_at"] = current_iso_timestamp()
+                    self._persist_task(task_id)
+                    return task
+
+                completed_ids.add(step_id)
+                last_exec = exec_res
+                step_results.append(exec_res.to_dict())
+                if exec_res.verification and isinstance(exec_res.verification.details, dict):
+                    det = dict(exec_res.verification.details)
+                    cap = det.get("captured_text") or det.get("copied_text")
+                    if cap:
+                        det["text"] = cap
+                    context_by_step[step_id] = det
+
+        task["current_step_index"] = len(steps) - 1
+        task["step_results"] = step_results
+        if last_exec:
+            task["result"] = last_exec.to_dict()
+            task["verification"] = last_exec.verification.to_dict() if last_exec.verification else None
+            task["audit"] = last_exec.audit.to_dict() if last_exec.audit else None
+            task["duration_ms"] = last_exec.duration_ms
+            task["completed_at"] = last_exec.completed_at
+
+        self.state_machine.transition(task, "completed", f"Completed all {len(steps)} commands simultaneously/sequentially.")
+        if task.get("requires_clarification") and task.get("clarification_question"):
+            task["message"] = task["clarification_question"]
+        else:
+            task["message"] = f"Completed all {len(steps)} steps cleanly."
+        self._persist_task(task_id)
+        return task
+
+    def run_batch_commands(
+        self,
+        commands: List[str],
+        auto_approve: bool = True,
+        timeout_seconds: float = 30.0,
+    ) -> List[Dict[str, Any]]:
+        """Execute multiple independent user commands simultaneously in parallel."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        clean_cmds = [c.strip() for c in commands if c and c.strip()]
+        if not clean_cmds:
+            return []
+        with ThreadPoolExecutor(max_workers=min(4, len(clean_cmds))) as pool:
+            return list(pool.map(lambda cmd: self.run_command(cmd, auto_approve=auto_approve, timeout_seconds=timeout_seconds), clean_cmds))

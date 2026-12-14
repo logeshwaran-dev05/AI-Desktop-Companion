@@ -13,6 +13,7 @@ from ai_engine.schemas.command_schema import (
 
 from windows_automation.adapter import WindowsAutomationAdapter
 from windows_automation.catalogue import ApplicationRecord
+from ai_engine.nlp.duration_extractor import extract_duration, strip_duration_phrase
 
 
 ResolutionStatus = Literal[
@@ -357,6 +358,163 @@ class TaskPlanner:
 
         return "unsupported", None, None
 
+    _TYPO_CONNECTORS = {
+        "adn": "and",
+        "nad": "and",
+        "abd": "and",
+        "thne": "then",
+        "tehn": "then",
+        "thn": "then",
+    }
+
+    _TYPO_VERBS = {
+        "opne": "open",
+        "opn": "open",
+        "oepn": "open",
+        "opem": "open",
+        "lauch": "launch",
+        "launh": "launch",
+        "launc": "launch",
+        "lnch": "launch",
+        "strt": "start",
+        "statr": "start",
+        "satrt": "start",
+        "tpye": "type",
+        "teyp": "type",
+        "teype": "type",
+        "tyep": "type",
+        "typr": "type",
+        "tye": "type",
+        "wirte": "write",
+        "wriet": "write",
+        "wtire": "write",
+        "wrte": "write",
+        "enetr": "enter",
+        "entet": "enter",
+        "serch": "search",
+        "saerch": "search",
+        "seach": "search",
+        "srch": "search",
+        "paly": "play",
+        "plya": "play",
+        "playe": "play",
+        "aks": "ask",
+        "sak": "ask",
+        "psate": "paste",
+        "paset": "paste",
+        "patse": "paste",
+        "pste": "paste",
+        "coyp": "copy",
+        "cpoy": "copy",
+        "coopy": "copy",
+        "clsoe": "close",
+        "colse": "close",
+        "vist": "visit",
+        "vsit": "visit",
+    }
+
+    _TYPO_TARGETS = {
+        "notpad": "notepad",
+        "notepd": "notepad",
+        "noteapd": "notepad",
+        "notepda": "notepad",
+        "calclator": "calculator",
+        "calculater": "calculator",
+        "caluclator": "calculator",
+        "youtbe": "youtube",
+        "yuotube": "youtube",
+        "yotube": "youtube",
+        "chorme": "chrome",
+        "chrone": "chrome",
+        "whastapp": "whatsapp",
+        "whatapp": "whatsapp",
+        "gamil": "gmail",
+        "gmal": "gmail",
+    }
+
+    _PAYLOAD_VERBS = {"type", "write", "enter", "ask", "tell", "prompt"}
+
+    @classmethod
+    def _normalize_command_typos(cls, text: str) -> str:
+        """
+        Normalize fast-typing typos in command verbs and connectors without altering
+        user text payloads (e.g. text typed into Notepad or prompts sent to AI).
+        """
+        if not text:
+            return text
+
+        tokens = text.split(" ")
+        out: list[str] = []
+        in_payload = False
+        expect_verb = True
+        skip_next = False
+
+        for idx, tok in enumerate(tokens):
+            if skip_next:
+                skip_next = False
+                continue
+            if not tok:
+                continue
+            trailing = ""
+            core = tok
+            while core and core[-1] in ",;":
+                trailing = core[-1] + trailing
+                core = core[:-1]
+
+            low = core.lower()
+
+            # Merge two-word aliases ("note pad", "chat gpt") outside text payloads
+            if not in_payload and idx + 1 < len(tokens):
+                nxt_tok = tokens[idx + 1]
+                nxt_trailing = ""
+                nxt_core = nxt_tok
+                while nxt_core and nxt_core[-1] in ",;":
+                    nxt_trailing = nxt_core[-1] + nxt_trailing
+                    nxt_core = nxt_core[:-1]
+                pair = f"{low} {nxt_core.lower()}"
+                if pair in {"note pad", "chat gpt", "you tube", "whats app"}:
+                    core = pair.replace(" ", "")
+                    low = core
+                    trailing = nxt_trailing
+                    skip_next = True
+
+            # Allow breaking out of payload only when followed by another action clause
+            if in_payload and low in {"and", "adn", "nad", "then", "thne", "tehn"}:
+                nxt = tokens[idx + 1].lower().rstrip(",;:") if idx + 1 < len(tokens) else ""
+                nxt_norm = cls._TYPO_VERBS.get(nxt, nxt)
+                if nxt_norm in {"open", "launch", "start", "run", "play", "stream", "search", "find", "ask", "tell", "prompt", "go", "visit", "navigate", "press", "hit", "copy", "paste", "message", "send", "close", "loop", "batch", "download"}:
+                    in_payload = False
+                    expect_verb = True
+
+            if not in_payload:
+                if low in cls._TYPO_CONNECTORS:
+                    core = cls._TYPO_CONNECTORS[low]
+                    low = core
+                    expect_verb = True
+                elif expect_verb and low in cls._TYPO_VERBS:
+                    core = cls._TYPO_VERBS[low]
+                    low = core
+                    expect_verb = False
+                elif low in cls._TYPO_TARGETS:
+                    core = cls._TYPO_TARGETS[low]
+                    low = core
+                    expect_verb = False
+                elif low in {"and", "then", "next", "&"} or trailing.startswith((",", ";")):
+                    expect_verb = True
+                elif low not in {"please", "can", "you", "could"}:
+                    expect_verb = False
+
+                if low in cls._PAYLOAD_VERBS:
+                    in_payload = True
+            else:
+                if ";" in trailing or (trailing.endswith(",") and idx + 1 < len(tokens) and cls._TYPO_VERBS.get(tokens[idx + 1].lower(), tokens[idx + 1].lower()) in {"open", "launch", "start", "play", "search", "ask", "copy", "paste", "then", "next"}):
+                    in_payload = False
+                    expect_verb = True
+
+            out.append(core + trailing)
+
+        return " ".join(out)
+
     # ---------------------------------------------------------
     # MAIN COMMAND PROCESSING
     # ---------------------------------------------------------
@@ -365,13 +523,49 @@ class TaskPlanner:
         self,
         request: CommandRequest,
     ) -> PlannerResponse:
+        """Extract an optional duration and enrich the generated plan.
+
+        Duration is represented as plan metadata. The execution layer is
+        responsible for scheduling the timer and stopping media safely.
+        """
+        original_text = (request.text or "").strip()
+        duration_seconds = extract_duration(original_text)
+        cleaned_text = original_text
+
+        if duration_seconds is not None:
+            cleaned_text = strip_duration_phrase(cleaned_text)
+
+        cleaned_request = CommandRequest(
+            text=cleaned_text,
+            input_type=request.input_type,
+            language=request.language,
+        )
+        response = self._process_command(cleaned_request)
+
+        if duration_seconds is not None:
+            # CommandEntities includes this optional field in the updated schema.
+            response.entities.duration_seconds = duration_seconds
+            response.entities.parameters["duration_seconds"] = duration_seconds
+
+            if response.steps:
+                response.steps[-1].parameters["duration_seconds"] = duration_seconds
+                response.steps[-1].parameters["duration_behavior"] = (
+                    "stop_media_playback"
+                )
+
+        return response
+
+    def _process_command(
+        self,
+        request: CommandRequest,
+    ) -> PlannerResponse:
         """Understand a command and generate a structured plan."""
 
         text = " ".join(
             (request.text or "").strip().split()
         )
-        # Normalize common fast-typing typos ("adn" -> "and", "nad" -> "and")
-        text = re.sub(r"\b(?:adn|nad)\b", "and", text, flags=re.IGNORECASE)
+        # Normalize common fast-typing typos ("adn" -> "and", "opne" -> "open", "tpye" -> "type", etc.)
+        text = self._normalize_command_typos(text)
 
         # 1. Empty input.
         if not text:
@@ -402,6 +596,11 @@ class TaskPlanner:
         if yt_compound is not None:
             return yt_compound
 
+        # 2.15 Dynamic arbitrary multi-command splitter (e.g. "open notepad and type hi, then open calculator and play believer")
+        multi_cmd = self._try_multi_command_split(text)
+        if multi_cmd is not None:
+            return multi_cmd
+
         # 2.2 Compound AI assistant prompting (ChatGPT / Gemini / Claude).
         ai_compound = self._try_ai_prompt_plan(text)
         if ai_compound is not None:
@@ -417,9 +616,9 @@ class TaskPlanner:
         if human_utility is not None:
             return human_utility
 
-        # 2.5 Search and playback commands (e.g. "play believer on youtube", "search python on google")
+        # 2.5 Search and playback commands (e.g. "play believer on youtube", "search python on google.com")
         search_match = re.search(
-            r"^(?:(?:please|can you|could you)\s+)?(?:(play|stream|listen to|search for|search|look up)\s+)(.+?)\s+(?:on|in)\s+([a-zA-Z0-9_\s]+)\s*[?.!]*$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:(play|stream|listen to|search for|search|look up)\s+)(.+?)\s+(?:on|in)\s+([a-zA-Z0-9_.\-\s]+)\s*[?.!]*$",
             text,
             re.IGNORECASE,
         )
@@ -427,24 +626,84 @@ class TaskPlanner:
             query = search_match.group(2).strip().rstrip("?.!,")
             platform_name = search_match.group(3).strip().rstrip("?.!,")
 
-            # Resolve platform name
+            # Resolve platform name.
+            # Prefer exact web-service matches before native application discovery.
             from ai_engine.catalogue import get_installed_apps
-            res_status, record, _ = self._resolve_application(platform_name)
+
             app_id = None
             app_display = None
-            if res_status != "unsupported" and record:
-                app_id = record.app_id
-                app_id = app_id[4:] if app_id.startswith("app_") else app_id
-                app_display = record.display_name
-            else:
-                # Check AI Engine catalogue (handles web apps like YouTube, Google, Spotify)
-                p_norm = platform_name.lower().strip()
-                for app in get_installed_apps():
-                    candidates = [app["app_name"].lower(), app["app_id"].lower(), *[a.lower() for a in app.get("aliases", [])]]
-                    if p_norm in candidates:
+            platform_normalized = platform_name.lower().strip()
+            catalogue_apps = get_installed_apps()
+
+            # 1. Check exact matches among web services first.
+            for app in catalogue_apps:
+                if app.get("type") != "web":
+                    continue
+
+                candidates = [
+                    app.get("app_name", "").lower().strip(),
+                    app.get("app_id", "").lower().strip(),
+                    *[
+                        alias.lower().strip()
+                        for alias in app.get("aliases", [])
+                    ],
+                ]
+
+                if platform_normalized in candidates:
+                    app_id = app["app_id"]
+                    app_display = app["app_name"]
+                    break
+
+            # 2. If no web service matches, use Windows Automation.
+            if not app_id:
+                res_status, record, _ = self._resolve_application(
+                    platform_name
+                )
+
+                if res_status != "unsupported" and record:
+                    app_id = record.app_id
+                    if app_id.startswith("app_"):
+                        app_id = app_id[4:]
+                    app_display = record.display_name
+
+            # 3. Check remaining AI Engine catalogue entries as a fallback.
+            if not app_id:
+                for app in catalogue_apps:
+                    candidates = [
+                        app.get("app_name", "").lower().strip(),
+                        app.get("app_id", "").lower().strip(),
+                        *[
+                            alias.lower().strip()
+                            for alias in app.get("aliases", [])
+                        ],
+                    ]
+
+                    if platform_normalized in candidates:
                         app_id = app["app_id"]
                         app_display = app["app_name"]
                         break
+
+            # Allow fuzzy web-service matching for typos like "youtbe" or "gogle"
+            if not app_id and " " not in platform_normalized and len(platform_normalized) >= 4:
+                best_ratio = 0.0
+                best_app = None
+                for app in catalogue_apps:
+                    for cand in [app.get("app_name", ""), app.get("app_id", ""), *(app.get("aliases", []) or [])]:
+                        c_low = cand.lower().strip()
+                        if not c_low:
+                            continue
+                        ratio = SequenceMatcher(None, platform_normalized, c_low).ratio()
+                        if ratio > best_ratio:
+                            best_ratio = ratio
+                            best_app = app
+                if best_app is not None and best_ratio >= 0.80:
+                    app_id = best_app["app_id"]
+                    app_display = best_app["app_name"]
+
+            # Allow any explicit web domain (e.g. "reddit.com", "amazon.in") dynamically
+            if not app_id and re.match(r"^[a-zA-Z0-9-]+\.(?:com|org|net|io|ai|dev|in|co|edu|gov)$", platform_name.strip(), re.IGNORECASE):
+                app_id = platform_name.strip().lower()
+                app_display = app_id
 
             if not app_id:
                 return self._response(
@@ -507,6 +766,49 @@ class TaskPlanner:
             )
 
         if status == "unsupported" or record is None:
+            t_low = target.lower().strip()
+            if t_low in ("yt shorts", "youtube shorts", "shorts", "reels", "yt reels", "youtube reels"):
+                return self._response(
+                    intent="navigate_url",
+                    status="plan_ready",
+                    message="Open and scroll YouTube Shorts ready.",
+                    application="YouTube Shorts",
+                    parameters={"url": "https://www.youtube.com/shorts", "auto_scroll": True},
+                    steps=[
+                        PlanStep(
+                            step_id=1,
+                            action="navigate_url",
+                            target="https://www.youtube.com/shorts",
+                            depends_on=[],
+                            expected_outcome="Open and scroll YouTube Shorts in browser.",
+                            parameters={"url": "https://www.youtube.com/shorts", "auto_scroll": True},
+                        )
+                    ],
+                )
+            from ai_engine.catalogue import get_installed_apps
+            for app_meta in get_installed_apps():
+                candidates = [
+                    app_meta.get("app_name", "").lower(),
+                    app_meta.get("app_id", "").lower(),
+                    *[a.lower() for a in (app_meta.get("aliases") or [])],
+                ]
+                if t_low in candidates and (app_meta.get("web_url") or app_meta.get("fallback_url")):
+                    return self._response(
+                        intent="open_website",
+                        status="plan_ready",
+                        message=f"Open {app_meta['app_name']} ready.",
+                        application=app_meta["app_name"],
+                        steps=[
+                            PlanStep(
+                                step_id=1,
+                                action="open_website",
+                                target=app_meta["app_id"],
+                                depends_on=[],
+                                expected_outcome=f"Open {app_meta['app_name']} in browser.",
+                                parameters={},
+                            )
+                        ],
+                    )
             return self._response(
                 intent="open_application",
                 status="unsupported",
@@ -518,12 +820,9 @@ class TaskPlanner:
 
         # 6. Create the application launch plan.
         app_name = record.display_name
-        if record.app_id in ("app_google_chrome", "app_spotify"):
-            step_target = record.app_id
-        elif app_name.lower() in ("notepad", "calculator", "paint"):
-            step_target = app_name
-        else:
-            step_target = record.app_id
+        # Use the catalogue's stable identifier for every application.
+        # WindowsAutomationAdapter resolves app_id values through the catalogue.
+        step_target = record.app_id
 
         step = PlanStep(
             step_id=1,
@@ -702,21 +1001,29 @@ class TaskPlanner:
         - "ask chatgpt write a leave letter and paste in notepad"
         """
         ai_patterns = [
-            r"^(?:(?:please|can you|could you)\s+)?(?:open|launch|start)\s+(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+and\s+(?:ask|type|prompt|write|tell(?:\s+it)?(?:\s+to)?)\s+(.+)$",
-            r"^(?:(?:please|can you|could you)\s+)?(?:ask|tell|prompt)\s+(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+(?:to\s+)?(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|go\s+to|visit)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+and\s+(?:ask|type|prompt|write|enter|tell(?:\s+it)?(?:\s+to)?)\s+(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:ask|tell|prompt)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+(?:to\s+)?(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:type|write|enter|ask|search)\s+(?:in|into|on|at)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)\s+(?:to\s+|about\s+|for\s+)?(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:type|write|draft|compose|generate|ask(?:\s+(?:about|for))?)\s+(.+?)\s+(?:in|into|on|using|from)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)((?:\s+(?:and|then)\s+.+)?)$",
         ]
         matched = None
-        for pat in ai_patterns:
+        matched_idx = -1
+        for idx, pat in enumerate(ai_patterns):
             m = re.match(pat, text, re.IGNORECASE)
             if m:
                 matched = m
+                matched_idx = idx
                 break
 
         if not matched:
             return None
 
-        raw_ai = matched.group(1).strip().lower()
-        prompt = matched.group(2).strip().rstrip("?.!")
+        if matched_idx == 3:
+            raw_ai = matched.group(2).strip().lower()
+            prompt = f"{matched.group(1).strip()} {(matched.group(3) or '').strip()}".strip().rstrip("?.!")
+        else:
+            raw_ai = matched.group(1).strip().lower()
+            prompt = matched.group(2).strip().rstrip("?.!")
 
         if "gemini" in raw_ai:
             ai_id, ai_display = "gemini", "Google Gemini"
@@ -725,16 +1032,35 @@ class TaskPlanner:
         else:
             ai_id, ai_display = "chatgpt", "ChatGPT"
 
-        # Optional chained paste destination: "... and paste in notepad"
+        # Optional chained paste destination: "... and paste in/into/to/at <app or website>"
         dest_app = None
         paste_match = re.search(
-            r"\s+and\s+paste\s+(?:it\s+)?(?:in|into|to)\s+([a-zA-Z0-9_\s]+)$",
+            r"\s+(?:and|then)\s+(?:paste|put|send)\s+(?:it\s+)?(?:in|into|to|at|on|via)\s+([a-zA-Z0-9_.\-/: ]+?)(?:\s+like\b.*)?$",
             prompt,
             re.IGNORECASE,
         )
         if paste_match:
             dest_app = paste_match.group(1).strip()
+            if dest_app.lower() in {"mail", "email", "e-mail", "inbox", "mial", "emial", "gmal", "gamil"}:
+                dest_app = "Gmail"
             prompt = prompt[:paste_match.start()].strip()
+
+        # Strip intermediate "get info / get response / copy it" instructions before prompting AI
+        while True:
+            stripped = re.sub(
+                r"\s+(?:and|then)\s+(?:get\s+(?:the\s+)?(?:info|information|response|reply|output|text|answer|it)|copy(?:\s+(?:it|that|the\s+(?:response|reply|output|text|info)))?)\s*$",
+                "",
+                prompt,
+                flags=re.IGNORECASE,
+            ).strip()
+            if stripped == prompt:
+                break
+            prompt = stripped
+
+        prompt = re.sub(r"\bleve(?=\s+(?:mail|e-?mail|letter|application|request|note)\b)", "leave", prompt, flags=re.IGNORECASE)
+        if matched_idx == 3 and prompt and not re.match(r"^(?:write|draft|create|generate|explain|summarize|give|make|compose|list)\b", prompt, re.IGNORECASE):
+            prefix = "" if re.match(r"^(?:a|an|the|some|my)\b", prompt, re.IGNORECASE) else "a "
+            prompt = f"write {prefix}{prompt}"
 
         is_email_task = bool(re.search(r"\b(e-?mail|mail|gmail)\b", prompt, re.IGNORECASE))
         email_addr_match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", prompt)
@@ -776,7 +1102,7 @@ class TaskPlanner:
                     target=ai_display,
                     depends_on=[2],
                     expected_outcome=f"Capture generated response from {ai_display}.",
-                    parameters={"delay_before_capture": 6.0},
+                    parameters={"delay_before_capture": 8.5, "prompt_sent": prompt},
                 )
             )
             steps.append(
@@ -786,7 +1112,7 @@ class TaskPlanner:
                     target=dest_app,
                     depends_on=[3],
                     expected_outcome=f"Paste captured response into {dest_app}.",
-                    parameters={},
+                    parameters={"to": recipient_email} if (recipient_email and dest_app.lower() == "gmail") else {},
                 )
             )
         elif is_email_task:
@@ -850,9 +1176,9 @@ class TaskPlanner:
         )
 
     def _try_open_and_type_plan(self, text: str) -> Optional[PlannerResponse]:
-        """Handle 'open <app> and type/write <text>' day-to-day workflow."""
+        """Handle 'open <app> and/then/, type/write <text>' day-to-day workflow."""
         m = re.match(
-            r"^(?:(?:please|can you|could you)\s+)?(?:open|launch|start)\s+([a-zA-Z0-9_\s]+?)\s+and\s+(?:type|write|enter)\s+(.+)$",
+            r"^(?:(?:please|can you|could you)\s+)?(?:open|launch|start)\s+([a-zA-Z0-9_\s]+?)\s*(?:and|,?\s*then|,)\s+(?:type|write|enter)\s+(.+)$",
             text,
             re.IGNORECASE,
         )
@@ -878,7 +1204,8 @@ class TaskPlanner:
             return None
 
         app_name = record.display_name
-        step_target = app_name if app_name.lower() in ("notepad", "calculator", "paint") else record.app_id
+        # Keep application targets consistent with the adapter's catalogue contract.
+        step_target = record.app_id
 
         steps = [
             PlanStep(
@@ -910,15 +1237,15 @@ class TaskPlanner:
 
     def _try_human_utility_plan(self, text: str) -> Optional[PlannerResponse]:
         """Handle everyday copy/paste, hotkey, and direct URL navigation commands."""
-        # 1. Cross-app copy & paste: "copy from <app1> and paste in <app2>"
+        # 1. Cross-app or website copy & paste: "copy from <app1> and paste in/into/to/at <app2|website>"
         cp_match = re.match(
-            r"^copy\s+(?:from\s+([a-zA-Z0-9_\s]+?)\s+)?and\s+paste\s+(?:in|into|to)\s+([a-zA-Z0-9_\s]+)$",
+            r"^copy\s+(?:(?:from|of)\s+([a-zA-Z0-9_.\-/: ]+?)\s+)?and\s+paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-zA-Z0-9_.\-/: ]+))?$",
             text,
             re.IGNORECASE,
         )
         if cp_match:
             src = (cp_match.group(1) or "active_window").strip()
-            dst = cp_match.group(2).strip()
+            dst = (cp_match.group(2) or "active_window").strip()
             steps = [
                 PlanStep(
                     step_id=1,
@@ -964,7 +1291,7 @@ class TaskPlanner:
             )
 
         paste_only = re.match(
-            r"^paste(?:\s+(?:in|into|to)\s+([a-zA-Z0-9_\s]+))?$",
+            r"^paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-zA-Z0-9_.\-/: ]+))?$",
             text,
             re.IGNORECASE,
         )
@@ -983,6 +1310,54 @@ class TaskPlanner:
                         depends_on=[],
                         expected_outcome=f"Paste clipboard content into {dst}.",
                         parameters={},
+                    )
+                ],
+            )
+
+        # 2.5 Standalone typing: "type hello" / "write good morning" / "type hello in notepad"
+        type_only = re.match(
+            r"^(?:(?:please|can you|could you)\s+)?(?:type|write|enter)\s+(.+)$",
+            text,
+            re.IGNORECASE,
+        )
+        if type_only:
+            raw_body = type_only.group(1).strip()
+            target_win = "active_window"
+            typed_text = raw_body
+            dest_match = re.match(r"^(.+?)\s+(?:in|into|inside|at)\s+([a-zA-Z0-9_.\-/: ]+)$", raw_body, re.IGNORECASE)
+            if dest_match:
+                cand_app = dest_match.group(2).strip()
+                res_s, rec, _ = self._resolve_application(cand_app)
+                if res_s == "resolved" and rec is not None:
+                    typed_text = dest_match.group(1).strip()
+                    target_win = rec.display_name
+                elif re.match(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s]*)?$", cand_app, re.IGNORECASE):
+                    typed_text = dest_match.group(1).strip()
+                    target_win = cand_app
+            if re.match(
+                r"^(?:an?\s+)?(?:few\s+lines|something|anything|a\s+(?:short\s+)?note|some\s+text)(?:\s+(?:on\s+yo?ur\s+own|for\s+me|yourself))?$",
+                typed_text,
+                re.IGNORECASE,
+            ):
+                typed_text = (
+                    "Hello from OmniCompanion!\n"
+                    "Your AI Desktop Companion is ready to help with your daily tasks.\n"
+                    "Have a productive and awesome day!"
+                )
+            return self._response(
+                intent="type_text",
+                status="plan_ready",
+                message=f"Type text into {target_win} ready.",
+                application=target_win if target_win != "active_window" else None,
+                parameters={"text": typed_text},
+                steps=[
+                    PlanStep(
+                        step_id=1,
+                        action="type_text",
+                        target=target_win,
+                        depends_on=[],
+                        expected_outcome=f"Type '{typed_text}' into {target_win}.",
+                        parameters={"text": typed_text, "press_enter": False},
                     )
                 ],
             )
@@ -1166,16 +1541,75 @@ class TaskPlanner:
                 ],
             )
 
-        # 8. Generic "play <song/video>" without explicit platform ("on/in ...") -> default to YouTube
+        # 8. Generic "play/scroll/watch <song/video/shorts>" without explicit platform ("on/in ...") -> default to YouTube
         if not re.search(r"\s+(?:on|in)\s+[a-zA-Z0-9_\s]+$", text, re.IGNORECASE):
             play_only = re.match(
-                r"^(?:(?:please|can you|could you)\s+)?(?:play|stream|listen\s+to)\s+(.+)$",
+                r"^(?:(?:please|can you|could you)\s+)?(?:(?:open|launch|start)\s+and\s+)?(?:play|stream|listen\s+to|scroll|watch|browse)\s+(.+)$",
                 text,
                 re.IGNORECASE,
             )
             if play_only:
                 query = play_only.group(1).strip().rstrip("?.!,")
                 if query:
+                    q_low = query.lower().strip()
+                    if q_low in ("yt shorts", "youtube shorts", "shorts", "reels", "yt reels", "youtube reels"):
+                        return self._response(
+                            intent="navigate_url",
+                            status="plan_ready",
+                            message="Play and scroll YouTube Shorts ready.",
+                            application="YouTube Shorts",
+                            parameters={"url": "https://www.youtube.com/shorts", "auto_scroll": True},
+                            steps=[
+                                PlanStep(
+                                    step_id=1,
+                                    action="navigate_url",
+                                    target="https://www.youtube.com/shorts",
+                                    depends_on=[],
+                                    expected_outcome="Open and scroll YouTube Shorts.",
+                                    parameters={"url": "https://www.youtube.com/shorts", "auto_scroll": True},
+                                )
+                            ],
+                        )
+                    if q_low in ("youtube", "yt"):
+                        return self._response(
+                            intent="open_website",
+                            status="plan_ready",
+                            message="Play YouTube ready.",
+                            application="YouTube",
+                            steps=[
+                                PlanStep(
+                                    step_id=1,
+                                    action="open_website",
+                                    target="youtube",
+                                    depends_on=[],
+                                    expected_outcome="Open and play YouTube.",
+                                    parameters={},
+                                )
+                            ],
+                        )
+                    from ai_engine.catalogue import get_installed_apps
+                    for app_meta in get_installed_apps():
+                        if app_meta.get("type") == "web" and q_low in [
+                            app_meta.get("app_name", "").lower(),
+                            app_meta.get("app_id", "").lower(),
+                            *[a.lower() for a in (app_meta.get("aliases") or [])],
+                        ]:
+                            return self._response(
+                                intent="open_website",
+                                status="plan_ready",
+                                message=f"Open {app_meta['app_name']} ready.",
+                                application=app_meta["app_name"],
+                                steps=[
+                                    PlanStep(
+                                        step_id=1,
+                                        action="open_website",
+                                        target=app_meta["app_id"],
+                                        depends_on=[],
+                                        expected_outcome=f"Open {app_meta['app_name']}.",
+                                        parameters={},
+                                    )
+                                ],
+                            )
                     return self._response(
                         intent="search_web_app",
                         status="plan_ready",
@@ -1195,3 +1629,116 @@ class TaskPlanner:
                     )
 
         return None
+
+    def _try_multi_command_split(self, text: str) -> Optional[PlannerResponse]:
+        """
+        Dynamically split arbitrary multi-command instructions spoken or typed together, e.g.:
+        - "open notepad and open calculator and play believer on youtube"
+        - "open notepad, calculator, and chrome"
+        - "open notepad & calculator"
+        - "open notepad and type hello, then open calculator"
+        - "ask gemini what is docker; open spotify"
+        Preserves intra-clause dependencies while leaving independent commands parallelizable (depends_on=[]).
+        """
+        split_pattern = re.compile(
+            r"\s*(?:;|(?:\s*,?\s*(?:then|after that|and also|next)\s+)|(?:\s+&\s+)|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:open|launch|start|run|play|stream|search|find|look up|ask|tell|prompt|go to|visit|navigate to|press|hit|loop download|batch download|download all|copy|message|send)\b))\s*",
+            re.IGNORECASE,
+        )
+        clauses = [c.strip(" ,;") for c in split_pattern.split(text) if c and c.strip(" ,;")]
+
+        # Also expand shorthand multi-app lists like "open notepad and calculator" or "open notepad, calculator, paint"
+        if len(clauses) == 1:
+            shorthand = re.match(
+                r"^(?:(?:please|can you|could you)\s+)?(open|launch|start)\s+(.+)$",
+                text,
+                re.IGNORECASE,
+            )
+            if shorthand and not re.search(r"\b(?:type|write|enter|ask|tell|prompt|play|search)\b", shorthand.group(2), re.IGNORECASE):
+                verb = shorthand.group(1)
+                raw_targets = [
+                    t.strip()
+                    for t in re.split(r"\s*(?:,|\band\b|&)\s*", shorthand.group(2))
+                    if t and t.strip()
+                ]
+                if len(raw_targets) > 1:
+                    # Only expand if at least two items resolve cleanly as apps/domains (prevents splitting single spaced app names)
+                    resolved_count = 0
+                    for cand in raw_targets:
+                        st, _, _ = self._resolve_application(cand)
+                        if st == "resolved" or re.match(r"^[a-zA-Z0-9-]+\.[a-z]{2,}$", cand, re.IGNORECASE):
+                            resolved_count += 1
+                    if resolved_count >= 2:
+                        clauses = [f"{verb} {t}" for t in raw_targets]
+
+        if len(clauses) <= 1:
+            return None
+
+        # Avoid splitting cohesive single-AI commands like "open chatgpt and ask X" or "open gemini and type Y"
+        if len(clauses) == 2 and re.match(
+            r"^(?:open|launch|start)\s+(?:chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)$",
+            clauses[0],
+            re.IGNORECASE,
+        ) and re.match(r"^(?:ask|tell|prompt|type|write)\b", clauses[1], re.IGNORECASE):
+            return None
+
+        all_steps: list[PlanStep] = []
+        apps: list[str] = []
+        step_offset = 0
+        clarifications: list[str] = []
+        last_app_name: Optional[str] = None
+        last_open_step_id: Optional[int] = None
+
+        for clause in clauses:
+            sub_res = self.process_command(CommandRequest(text=clause))
+            if sub_res.entities and sub_res.entities.application:
+                apps.append(sub_res.entities.application)
+            if sub_res.requires_clarification and sub_res.clarification_question:
+                clarifications.append(sub_res.clarification_question)
+            if not sub_res.steps:
+                continue
+            for st in sub_res.steps:
+                shifted_deps = [d + step_offset for d in (st.depends_on or [])]
+                step_target = st.target
+                step_params = dict(st.parameters or {})
+                # If a follow-up clause is standalone type/paste targeting active_window after opening an app, chain it cleanly
+                if (
+                    st.action in ("type_text", "clipboard_paste", "paste_text")
+                    and step_target in ("active_window", "")
+                    and last_app_name is not None
+                    and last_open_step_id is not None
+                    and not shifted_deps
+                ):
+                    step_target = last_app_name
+                    shifted_deps = [last_open_step_id]
+                    if st.action == "type_text":
+                        step_params.setdefault("delay_before_type", 2.0)
+
+                new_step_id = st.step_id + step_offset
+                all_steps.append(
+                    PlanStep(
+                        step_id=new_step_id,
+                        action=st.action,
+                        target=step_target,
+                        depends_on=shifted_deps,
+                        expected_outcome=st.expected_outcome,
+                        parameters=step_params,
+                    )
+                )
+                if st.action in ("open_application", "open_website", "navigate_url"):
+                    last_app_name = sub_res.entities.application or step_target
+                    last_open_step_id = new_step_id
+            step_offset = len(all_steps)
+
+        if not all_steps:
+            return None
+
+        return self._response(
+            intent="multi_step",
+            status="plan_ready",
+            message=f"Multi-command plan ready ({len(clauses)} commands, {len(all_steps)} steps).",
+            application=", ".join(dict.fromkeys(apps)) if apps else None,
+            parameters={"command_count": len(clauses), "clauses": clauses},
+            steps=all_steps,
+            requires_clarification=bool(clarifications),
+            clarification_question=" ".join(clarifications) if clarifications else None,
+        )

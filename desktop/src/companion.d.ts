@@ -62,6 +62,21 @@ export interface UpdateApplyResult {
   manualUrl?: string;
 }
 
+export interface DurationAlertInfo {
+  targetHint: string;
+  durationSeconds: number;
+  graceSeconds: number;
+  expiresAtEpoch: number;
+  autoScroll?: boolean;
+}
+
+export interface DurationResolvedInfo {
+  action: 'continued' | 'closed' | 'auto_closed';
+  targetHint?: string;
+  durationSeconds?: number;
+  reason?: string;
+}
+
 export interface CompanionAPI {
   openDashboard: () => Promise<boolean>;
   closeDashboard: () => Promise<boolean>;
@@ -102,6 +117,12 @@ export interface CompanionAPI {
   relaunchApp?: () => Promise<void>;
   onUpdateAvailable?: (callback: (info: UpdateInfo) => void) => () => void;
   onUpdateCompleted?: (callback: (res: UpdateApplyResult) => void) => () => void;
+
+  startDurationWatch?: (data: { targetHint: string; durationSeconds: number; autoScroll?: boolean }) => Promise<boolean>;
+  executeLocalAutomation?: (rawCommand: string) => Promise<IpcLaunchResult & { explanation?: string; normalizedCommand?: string }>;
+  respondDurationAlert?: (decision: 'continue' | 'close', extendSeconds?: number) => Promise<{ success: boolean; action: string; durationSeconds?: number }>;
+  onDurationAlert?: (callback: (info: DurationAlertInfo) => void) => () => void;
+  onDurationResolved?: (callback: (info: DurationResolvedInfo) => void) => () => void;
 
   isElectron: boolean;
 }

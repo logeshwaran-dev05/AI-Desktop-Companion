@@ -2,7 +2,9 @@
 try:
     from sentence_transformers import SentenceTransformer
     from sentence_transformers.util import cos_sim
+
     HAS_SENTENCE_TRANSFORMERS = True
+
 except ImportError:
     SentenceTransformer = None
     cos_sim = None
@@ -12,6 +14,7 @@ except ImportError:
 class SemanticMatcher:
 
     def __init__(self):
+
         if not HAS_SENTENCE_TRANSFORMERS or SentenceTransformer is None:
             self.model = None
             self.intent_embeddings = {}
@@ -56,18 +59,16 @@ class SemanticMatcher:
 
         # Generate embeddings once during initialization
         self.intent_embeddings = {
-
             intent: self.model.encode(
                 examples,
                 convert_to_tensor=True
             )
-
             for intent, examples in self.intent_examples.items()
         }
 
-   
     def predict_intent(self, user_input):
 
+        # 1. Handle empty input
         if not user_input or not user_input.strip():
             return {
                 "intent": None,
@@ -76,26 +77,68 @@ class SemanticMatcher:
                 "message": "Please enter a command."
             }
 
-        if not self.model or not self.intent_embeddings:
+        # 2. Handle unavailable semantic matching
+        if (
+            self.model is None
+            or not self.intent_embeddings
+            or cos_sim is None
+        ):
             lower = user_input.lower().strip()
-            if any(k in lower for k in ["open", "launch", "start", "run"]):
-                return {"intent": "open_application", "confidence": 0.9, "status": "recognized", "message": "Matched application command."}
-            if any(k in lower for k in ["move", "drag", "shift"]):
-                return {"intent": "move_window", "confidence": 0.9, "status": "recognized", "message": "Matched window command."}
-            if any(k in lower for k in ["maximize", "full screen", "bigger"]):
-                return {"intent": "maximize_window", "confidence": 0.9, "status": "recognized", "message": "Matched window command."}
-            return {"intent": None, "confidence": 0.0, "status": "unsupported", "message": "Unsupported command."}
 
+            if any(
+                keyword in lower
+                for keyword in ["open", "launch", "start", "run"]
+            ):
+                return {
+                    "intent": "open_application",
+                    "confidence": 0.9,
+                    "status": "recognized",
+                    "message": "Matched application command."
+                }
+
+            if any(
+                keyword in lower
+                for keyword in ["move", "drag", "shift"]
+            ):
+                return {
+                    "intent": "move_window",
+                    "confidence": 0.9,
+                    "status": "recognized",
+                    "message": "Matched window command."
+                }
+
+            if any(
+                keyword in lower
+                for keyword in ["maximize", "full screen", "bigger"]
+            ):
+                return {
+                    "intent": "maximize_window",
+                    "confidence": 0.9,
+                    "status": "recognized",
+                    "message": "Matched window command."
+                }
+
+            return {
+                "intent": None,
+                "confidence": 0.0,
+                "status": "unsupported",
+                "message": "Unsupported command."
+            }
+
+        # 3. Generate embedding for user input
         input_embedding = self.model.encode(
             user_input,
             convert_to_tensor=True
         )
 
+        # 4. Calculate similarity scores
         results = {}
+
+        similarity_function = cos_sim
 
         for intent, embeddings in self.intent_embeddings.items():
 
-            similarity_scores = cos_sim(
+            similarity_scores = similarity_function(
                 input_embedding,
                 embeddings
             )
@@ -104,16 +147,30 @@ class SemanticMatcher:
                 similarity_scores.max().item()
             )
 
+        # 5. Rank intents by similarity
         ranked_results = sorted(
             results.items(),
             key=lambda item: item[1],
             reverse=True
         )
 
-        best_intent, best_score = ranked_results[0]
-        second_score = ranked_results[1][1]
+        if not ranked_results:
+            return {
+                "intent": None,
+                "confidence": 0.0,
+                "status": "unsupported",
+                "message": "No matching intent found."
+            }
 
-        # Initial thresholds; these require further validation
+        best_intent, best_score = ranked_results[0]
+
+        second_score = (
+            ranked_results[1][1]
+            if len(ranked_results) > 1
+            else 0.0
+        )
+
+        # 6. Confidence thresholds
         MIN_CONFIDENCE = 0.65
         MIN_MARGIN = 0.15
 
@@ -135,6 +192,7 @@ class SemanticMatcher:
                 "message": "Could you clarify what action you want?"
             }
 
+        # 7. Return recognized intent
         return {
             "intent": best_intent,
             "confidence": best_score,

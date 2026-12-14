@@ -1,10 +1,10 @@
 {
-  "version": "1.0.10",
+  "version": "1.0.22",
   "name": "JM Vertex AI Desktop Companion",
-  "releaseDate": "2026-11-29T14:54:25.411Z",
-  "updatedAt": 1795964065413,
-  "downloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
+  "releaseDate": "2026-12-13",
+  "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
+  "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Passes YouTube song queries directly to auto-play watch URLs, restarts Python backend cleanly on update relaunch, and ensures exact clipboard typing."
+  "releaseNotes": "Added full end-to-end GPT-to-Gmail Compose workflow ('type in gpt write a leave mail and get info and paste in mail') with automatic subject/body extraction, ChatGPT ?q= prompt submission, chrome header cleanup, and natural-language phrasing support."
 }

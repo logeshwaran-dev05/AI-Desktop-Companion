@@ -582,7 +582,7 @@ class TestTaskPlanner(unittest.TestCase):
         self.assertEqual(response.intent, "multi_step")
         self.assertEqual(len(response.steps), 2)
         self.assertEqual(response.steps[0].action, "open_application")
-        self.assertEqual(response.steps[0].target, "Notepad")
+        self.assertEqual(response.steps[0].target, "app_notepad")
         self.assertEqual(response.steps[1].action, "type_text")
         self.assertEqual(response.steps[1].parameters["text"], "hello team")
 
@@ -676,6 +676,84 @@ class TestTaskPlanner(unittest.TestCase):
         self.assertEqual(res.steps[1].action, "type_text")
         self.assertEqual(res.steps[1].parameters["text"], "hi")
 
+    def test_dynamic_multi_command_simultaneous_splitting(self):
+        res = self.planner.process_command(
+            CommandRequest(text="open notepad and open calculator and play believer on youtube")
+        )
+        self.assertEqual(res.status, "plan_ready")
+        self.assertEqual(res.intent, "multi_step")
+        self.assertEqual(len(res.steps), 3)
+        self.assertEqual([s.depends_on for s in res.steps], [[], [], []])
+
+        chained = self.planner.process_command(
+            CommandRequest(text="open notepad and type hello, then open calculator; go to github.com")
+        )
+        self.assertEqual(chained.status, "plan_ready")
+        self.assertEqual(len(chained.steps), 4)
+        self.assertEqual(chained.steps[0].action, "open_application")
+        self.assertEqual(chained.steps[1].action, "type_text")
+        self.assertEqual(chained.steps[1].depends_on, [1])
+        self.assertEqual(chained.steps[2].depends_on, [])
+        self.assertEqual(chained.steps[3].action, "navigate_url")
+
+    def test_dynamic_domain_search(self):
+        res = self.planner.process_command(CommandRequest(text="search python on reddit.com"))
+        self.assertEqual(res.status, "plan_ready")
+        self.assertEqual(res.steps[0].action, "search_web_app")
+        self.assertEqual(res.steps[0].target, "reddit.com")
+        self.assertEqual(res.steps[0].parameters["query"], "python")
+
+    def test_typo_commands_and_typing_tolerance(self):
+        res = self.planner.process_command(CommandRequest(text="opne notpad adn teype hello world"))
+        self.assertEqual(res.status, "plan_ready")
+        self.assertEqual(res.intent, "multi_step")
+        self.assertEqual(res.steps[0].action, "open_application")
+        self.assertEqual(res.steps[0].target, "app_notepad")
+        self.assertEqual(res.steps[1].action, "type_text")
+        self.assertEqual(res.steps[1].parameters["text"], "hello world")
+
+        yt_typo = self.planner.process_command(CommandRequest(text="paly believer on youtbe"))
+        self.assertEqual(yt_typo.status, "plan_ready")
+        self.assertEqual(yt_typo.steps[0].action, "search_web_app")
+        self.assertEqual(yt_typo.steps[0].target, "youtube")
+
+    def test_standalone_type_and_shorthand_multi_apps(self):
+        standalone = self.planner.process_command(CommandRequest(text="tpye good morning"))
+        self.assertEqual(standalone.status, "plan_ready")
+        self.assertEqual(standalone.steps[0].action, "type_text")
+        self.assertEqual(standalone.steps[0].parameters["text"], "good morning")
+
+        shorthand = self.planner.process_command(CommandRequest(text="open notepad and calculator"))
+        self.assertEqual(shorthand.status, "plan_ready")
+        self.assertEqual(shorthand.intent, "multi_step")
+        self.assertEqual(len(shorthand.steps), 2)
+        self.assertEqual([s.depends_on for s in shorthand.steps], [[], []])
+
+    def test_play_youtube_and_yt_shorts_with_duration(self):
+        yt = self.planner.process_command(CommandRequest(text="play youtube for 10 min"))
+        self.assertEqual(yt.status, "plan_ready")
+        self.assertEqual(yt.steps[0].action, "open_website")
+        self.assertEqual(yt.steps[0].target, "youtube")
+        self.assertEqual(yt.steps[0].parameters.get("duration_seconds"), 600)
+        self.assertEqual(yt.steps[0].parameters.get("duration_behavior"), "stop_media_playback")
+
+        shorts = self.planner.process_command(CommandRequest(text="play yt shorts for 10 min"))
+        self.assertEqual(shorts.status, "plan_ready")
+        self.assertEqual(shorts.steps[0].action, "navigate_url")
+        self.assertEqual(shorts.steps[0].target, "https://www.youtube.com/shorts")
+        self.assertEqual(shorts.steps[0].parameters.get("duration_seconds"), 600)
+
+        open_yt = self.planner.process_command(CommandRequest(text="open youtube for 10 minutes"))
+        self.assertEqual(open_yt.status, "plan_ready")
+        self.assertEqual(open_yt.steps[0].action, "open_website")
+        self.assertEqual(open_yt.steps[0].parameters.get("duration_seconds"), 600)
+
+        reels = self.planner.process_command(CommandRequest(text="scroll reels for ten min"))
+        self.assertEqual(reels.status, "plan_ready")
+        self.assertEqual(reels.steps[0].action, "navigate_url")
+        self.assertEqual(reels.steps[0].target, "https://www.youtube.com/shorts")
+        self.assertTrue(reels.steps[0].parameters.get("auto_scroll"))
+        self.assertEqual(reels.steps[0].parameters.get("duration_seconds"), 600)
 
 if __name__ == "__main__":
     unittest.main()
