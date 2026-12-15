@@ -27,13 +27,14 @@ class TestSequentialOrchestration(unittest.TestCase):
         self.dummy_plan.status = "plan_ready"
         self.dummy_plan.requires_clarification = False
         self.dummy_plan.clarification_question = None
+        self.dummy_plan.entities = MagicMock(application=None, parameters={})
         self.dummy_plan.steps = [
             type('Obj', (), {"step_id": 1, "action": "copy_text", "target": "clipboard", "parameters": {"text": "hello"}})(),
             type('Obj', (), {"step_id": 2, "action": "paste_text", "target": "clipboard", "parameters": {}})(),
         ]
 
-    @patch('api.orchestrator.TaskOrchestrator.planner.process_command')
-    @patch('api.orchestrator.TaskOrchestrator.adapter.execute_plan_step')
+    @patch('api.main.orchestrator.planner.process_command')
+    @patch('api.main.orchestrator.adapter.execute_plan_step')
     def test_multi_step_success(self, mock_execute, mock_plan):
         # Mock planner
         mock_plan.return_value = self.dummy_plan

@@ -21,13 +21,16 @@ if str(REPO_ROOT) not in sys.path:
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
 from ai_engine.planner.task_planner import TaskPlanner
 from ai_engine.schemas.command_schema import CommandRequest
 from api.catalogue_routes import router as catalogue_router
 from api.orchestrator import DuplicateRequestError, VoiceServiceUnavailableError
 from api.orchestrator_instance import orchestrator
+from api.tts_service import tts_engine
 
 planner = TaskPlanner()
 from api.schemas import (
@@ -58,6 +61,15 @@ app = FastAPI(
     title="AI Desktop Companion API",
     description="Backend orchestration service for AI Desktop Companion",
     version="1.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-TTS-Synth-Ms", "X-TTS-Duration-S", "X-TTS-Engine"],
 )
 
 
@@ -603,6 +615,46 @@ def run_command(request: CommandRunRequest):
         "steps": task.get("steps"),
         "timer": task.get("timer"),
     }
+
+
+class TTSSynthesizeRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1200)
+    emotion: str = Field(default="neutral")
+    speed: Optional[float] = Field(default=None, ge=0.75, le=1.35)
+
+
+@app.get("/tts/health")
+def tts_health():
+    """Return neural TTS engine availability and model load status."""
+    return tts_engine.get_status()
+
+
+@app.post("/tts")
+def synthesize_speech(request: TTSSynthesizeRequest):
+    """Synthesize expressive Doraemon speech audio (WAV) using Kokoro-ONNX."""
+    try:
+        wav_bytes, metrics = tts_engine.synthesize_wav(
+            text=request.text,
+            emotion=request.emotion,
+            speed_override=request.speed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={
+            "Cache-Control": "no-store",
+            "X-TTS-Engine": "kokoro-onnx-v1.0",
+            "X-TTS-Synth-Ms": str(metrics["synth_ms"]),
+            "X-TTS-Duration-S": str(metrics["duration_s"]),
+        },
+    )
 
 
 @app.post("/tasks/batch")

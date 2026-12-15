@@ -16,6 +16,7 @@ import {
   type TaskStageId,
 } from './launchStateMachine'
 import { voiceService } from './services/voiceService'
+import { ttsService } from './services/ttsService'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -96,12 +97,14 @@ function toAnimState(
   isSleeping: boolean,
   launchState: LaunchState,
   isVoiceRecording: boolean,
-  isInTransit: boolean = false
+  isInTransit: boolean = false,
+  isSpeaking: boolean = false
 ): AvatarAnimState {
   if (isSleeping) return 'idle'
   if (isVoiceRecording) return 'listening'
   // CRITICAL: Doraemon only plays the walking animation when he is physically in transit!
   if (isInTransit) return 'walking'
+  if (isSpeaking) return 'speaking'
   if (launchState === 'resolving' || launchState === 'planning') return 'thinking'
   if (launchState === 'success') return 'success'
   if (launchState === 'error' || launchState === 'failed' || launchState === 'not-allowed' || launchState === 'not-in-electron') return 'error'
@@ -282,6 +285,41 @@ export default function App() {
   // ── Floating Chatbox toggle (in avatar mode) ──
   const [isChatboxOpen, setIsChatboxOpen] = useState(false)
 
+  // ── Theme & Speech Playback Sync ──
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window === 'undefined') return 'light'
+    try {
+      const saved = window.localStorage.getItem('omnicompanion-theme')
+      if (saved === 'dark' || saved === 'light') return saved
+      if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark'
+    } catch {
+      // ignore storage errors
+    }
+    return 'light'
+  })
+  const [isSpeaking, setIsSpeaking] = useState(false)
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    try {
+      window.localStorage.setItem('omnicompanion-theme', theme)
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme])
+
+  useEffect(() => {
+    return ttsService.onSpeakingChange(setIsSpeaking)
+  }, [])
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light'
+      window.companionAPI?.sendSyncState?.({ theme: next })
+      return next
+    })
+  }, [])
+
   // ── Voice interaction state ──
   const [isVoiceRecording, setIsVoiceRecording] = useState(false)
   const [voiceTranscript, setVoiceTranscript] = useState('')
@@ -428,6 +466,9 @@ export default function App() {
         if (typeof data.chatboxOpen === 'boolean') {
           setIsChatboxOpen(data.chatboxOpen)
         }
+        if (data.theme === 'light' || data.theme === 'dark') {
+          setTheme(data.theme)
+        }
       })
 
       const cleanupMove = window.companionAPI.onMovementProgress?.((step) => {
@@ -540,6 +581,7 @@ export default function App() {
     return () => {
       clearVoiceAutoEndTimer()
       voiceService.stopListening()
+      ttsService.cancel()
       if (micTestCleanupRef.current) {
         micTestCleanupRef.current()
         micTestCleanupRef.current = null
@@ -550,6 +592,14 @@ export default function App() {
       }
     }
   }, [clearVoiceAutoEndTimer])
+
+  // Doraemon greeting on first mount — plays after a short delay to let voices load
+  useEffect(() => {
+    const greetTimer = setTimeout(() => {
+      ttsService.speakEmotion('greeting')
+    }, 1800)
+    return () => clearTimeout(greetTimer)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-scroll chatbox to newest message
   useEffect(() => {
@@ -745,6 +795,7 @@ export default function App() {
 
     setLaunchState('launching')
     setAvatarState('Working')
+    ttsService.speakWorking(displayName)
     updateProgressStage('launch_attempted', 'in_progress', `Doraemon physically moving across desktop to ${displayName}…`, 85)
 
     let taskResult: import('./companion').DesktopTaskResult | null = null
@@ -897,7 +948,7 @@ export default function App() {
               },
             }
             if (data.requires_clarification && data.clarification_question) {
-              voiceService.speakResponse(data.clarification_question)
+              ttsService.speakClarification(data.clarification_question)
             }
           } else if (data && (isMultiClause || (data.steps && data.steps.length > 1) || data.status === 'failed')) {
             const failMsg = data.error || data.message || 'Multi-step command execution failed.'
@@ -1038,7 +1089,7 @@ export default function App() {
       if (backendReply) {
         setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: backendReply, time: timeStr }])
       }
-      voiceService.speakResponse(backendReply || `${taskResult.displayName} opened successfully.`)
+      ttsService.speakSuccess(taskResult.displayName)
       setTasks((prev) => [...prev, { id: Date.now() + 2, title: rawText, status: 'Completed', time: timeStr, launchResult: result }])
 
       returnHomeTimerRef.current = setTimeout(() => {
@@ -1070,7 +1121,7 @@ export default function App() {
       if (!taskResult.targetInfo || taskResult.targetInfo.destinationType === 'taskbar-fallback') {
         setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: `⚠️ ${failureReason}`, time: timeStr }])
       }
-      voiceService.speakResponse(`Could not complete ${taskResult.displayName}.`)
+      ttsService.speakFailure(taskResult.displayName)
 
       setTasks((prev) => [...prev, { id: Date.now() + 2, title: rawText, status: 'Failed', time: timeStr, launchResult: result }])
       returnHomeTimerRef.current = setTimeout(() => {
@@ -1243,9 +1294,11 @@ export default function App() {
   const handleTestTTS = useCallback(() => {
     if (isTestingTTS) return
     setIsTestingTTS(true)
-    voiceService.speakResponse('Hello! I am Doraemon. Your voice automation companion is ready and working!', () => {
-      setIsTestingTTS(false)
-    })
+    ttsService.speak(
+      "Hello! I'm Doraemon, your desktop companion! I'm here to help you open apps, search the web, and make your computer feel alive. Ready for an adventure?",
+      'greeting',
+      () => { setIsTestingTTS(false) }
+    )
   }, [isTestingTTS])
 
   const handleSimulatedVoiceTest = useCallback(async (commandText: string) => {
@@ -1367,10 +1420,11 @@ export default function App() {
     ])
     setTasks((prev) => [...prev, { id: Date.now() + 2, title: text, status: 'Pending', time: timeStr }])
     setAvatarState('Idle')
+    ttsService.speakEmotion('greeting')
   }
 
   const currentAvatarState = isSleeping ? 'Idle' : avatarState
-  const animState = toAnimState(currentAvatarState, isSleeping, launchState, isVoiceRecording, isInTransit)
+  const animState = toAnimState(currentAvatarState, isSleeping, launchState, isVoiceRecording, isInTransit, isSpeaking)
 
   // ═════════════════════════════════════════════════════════════════════════════
   // VIEW MODE: REAL FLOATING DORAEMON AVATAR (avatarWindow)
@@ -1506,11 +1560,10 @@ export default function App() {
                       style={{
                         alignSelf: item.author === 'You' ? 'flex-end' : 'flex-start',
                         maxWidth: '85%',
-                        borderRadius: 12,
-                        padding: '8px 12px',
+                        borderRadius: 14,
+                        padding: '9px 12px',
                         fontSize: 13,
                         boxShadow: 'var(--mc-shadow-sm)',
-                        color: item.author === 'You' ? '#0369a1' : '#0f172a',
                       }}
                     >
                       <div>{item.text}</div>
@@ -1536,7 +1589,7 @@ export default function App() {
                           <LaunchBanner result={item.launchResult} onCancel={cancelActiveTask} />
                         </div>
                       )}
-                      <div style={{ fontSize: 9, color: '#64748b', textAlign: 'right', marginTop: 4 }}>
+                      <div style={{ fontSize: 9, color: 'var(--text-muted)', textAlign: 'right', marginTop: 4 }}>
                         {item.time}
                       </div>
                     </div>
@@ -1623,10 +1676,7 @@ export default function App() {
                     rows={1}
                     style={{
                       flex: 1,
-                      background: '#ffffff',
-                      color: '#0f172a',
-                      border: '1px solid var(--mc-border)',
-                      borderRadius: 8,
+                      borderRadius: 10,
                       padding: '8px 10px',
                       fontSize: 13,
                       lineHeight: '1.4',
@@ -1678,7 +1728,13 @@ export default function App() {
   // VIEW MODE: MAIN MISSION CONTROL DASHBOARD (dashboardWindow)
   // ═════════════════════════════════════════════════════════════════════════════
   return (
-    <div className="mission-control-shell">
+    <div className="mission-control-shell" data-theme={theme}>
+      <div className="ambient-backdrop" aria-hidden="true">
+        <div className="ambient-orb ambient-orb-1" />
+        <div className="ambient-orb ambient-orb-2" />
+        <div className="ambient-orb ambient-orb-3" />
+        <div className="ambient-particles" />
+      </div>
       {/* ── Left Sidebar Navigation ── */}
       <aside className="mc-sidebar" aria-label="Dashboard Navigation">
         <div className="mc-brand">
@@ -1786,6 +1842,15 @@ export default function App() {
               title={updateInfo && updateInfo.updateAvailable ? `Update v${updateInfo.remoteVersion} is available! Click to inspect.` : "Check for software updates"}
             >
               {updateInfo && updateInfo.updateAvailable ? `ℹ️ Update Available (v${updateInfo.remoteVersion})` : `🔄 v${appVersion}`}
+            </button>
+            <button
+              type="button"
+              className="mc-btn-pill theme-toggle-btn"
+              onClick={handleToggleTheme}
+              aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+              title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
+            >
+              {theme === 'light' ? '🌙 Dark' : '☀️ Light'}
             </button>
             <button
               type="button"
@@ -1914,7 +1979,7 @@ export default function App() {
 
           {/* ════ TAB 1: MISSION CONTROL ════ */}
           {activeTab === 'Mission Control' && (
-            <>
+            <div className="page-transition-wrap">
               {/* Top 3-Card Summary Grid */}
               <div className="mc-cards-grid">
                 {/* 1. Doraemon Avatar Representation */}
@@ -2097,9 +2162,6 @@ export default function App() {
                     placeholder='Ask Doraemon or type a command like "Open Notepad" or "Open Calculator"…'
                     rows={1}
                     className="mc-composer-input"
-                    style={{
-                      color: '#0f172a',
-                    }}
                   />
                   <button
                     type="button"
@@ -2213,12 +2275,12 @@ export default function App() {
                   )}
                 </div>
               </div>
-            </>
+            </div>
           )}
 
           {/* ════ TAB 2: APPS & LAUNCH ════ */}
               {activeTab === 'Apps & Launch' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="page-transition-wrap" style={{ gap: 16 }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
                 {ALLOWLISTED_APPS_INFO.map((app) => (
                   <div
@@ -2252,7 +2314,7 @@ export default function App() {
 
           {/* ════ TAB 3: VOICE SETTINGS & TESTING LAB ════ */}
           {activeTab === 'Voice Settings' && (
-            <div className="voice-lab-card" style={{ maxWidth: 'none', margin: 0 }}>
+            <div className="voice-lab-card page-transition-wrap" style={{ maxWidth: 'none', margin: 0, gap: 0 }}>
               <div className="voice-lab-header">
                 <span style={{ fontSize: 18 }}>🎙️</span>
                 <strong>Voice &amp; Audio Testing Lab</strong>
@@ -2401,7 +2463,7 @@ export default function App() {
 
           {/* ════ TAB 4: HISTORY ════ */}
           {activeTab === 'History' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="page-transition-wrap" style={{ gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--mc-text-main)' }}>
                   Total Tasks Executed: {tasks.length}
@@ -2453,7 +2515,7 @@ export default function App() {
 
           {/* ════ TAB 5: AVATAR SETTINGS ════ */}
           {activeTab === 'Avatar Settings' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="page-transition-wrap" style={{ gap: 14 }}>
               <div className="mc-card" style={{ gap: 12 }}>
                 <strong style={{ fontSize: 14 }}>Doraemon Physical Avatar Controls</strong>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2513,7 +2575,49 @@ export default function App() {
 
                     {/* ════ TAB 6: GENERAL SETTINGS ════ */}
           {activeTab === 'General Settings' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="page-transition-wrap" style={{ gap: 14 }}>
+              <div className="mc-card" style={{ gap: 12 }}>
+                <strong style={{ fontSize: 14 }}>Appearance &amp; Theme</strong>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                  <div>
+                    <strong style={{ fontSize: 12 }}>Interface Theme</strong>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                      Switch between warm cream glassmorphism (Light) and deep graphite ambient glow (Dark)
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="mc-btn-pill"
+                      onClick={() => {
+                        setTheme('light')
+                        window.companionAPI?.sendSyncState?.({ theme: 'light' })
+                      }}
+                      style={theme === 'light' ? {
+                        background: 'var(--accent-primary-soft)',
+                        borderColor: 'var(--accent-primary)',
+                      } : {}}
+                    >
+                      ☀️ Light
+                    </button>
+                    <button
+                      type="button"
+                      className="mc-btn-pill theme-toggle-btn"
+                      onClick={() => {
+                        setTheme('dark')
+                        window.companionAPI?.sendSyncState?.({ theme: 'dark' })
+                      }}
+                      style={theme === 'dark' ? {
+                        background: 'var(--accent-secondary-soft)',
+                        borderColor: 'var(--accent-secondary)',
+                      } : {}}
+                    >
+                      🌙 Dark
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               <div className="mc-card" style={{ gap: 12 }}>
                 <strong style={{ fontSize: 14 }}>System &amp; Application Information</strong>
                 <div style={{ fontSize: 12, color: 'var(--mc-text-muted)', display: 'flex', flexDirection: 'column', gap: 6 }}>

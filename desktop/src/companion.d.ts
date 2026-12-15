@@ -41,6 +41,7 @@ export interface CompanionSyncData {
   taskState?: string;
   isMoving?: boolean;
   chatboxOpen?: boolean;
+  theme?: 'light' | 'dark';
 }
 
 export interface UpdateInfo {

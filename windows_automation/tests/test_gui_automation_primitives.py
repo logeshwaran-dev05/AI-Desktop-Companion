@@ -236,7 +236,6 @@ class TestGuiAutomationPrimitives(unittest.TestCase):
                 profile_name=None,
             )
 
-
     def test_type_text_with_delay_before_type_and_focus(self):
         req = ActionRequest(
             action_id="act-type-chatgpt",

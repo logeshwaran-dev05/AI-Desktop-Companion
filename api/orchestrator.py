@@ -528,7 +528,6 @@ class TaskOrchestrator:
         self.planner = planner or self.__class__.planner
         self.adapter = adapter or getattr(self.planner, "adapter", None) or WindowsAutomationAdapter(auto_discover=True)
         self.__class__.adapter = self.adapter
-
         # Initialize SQLite task repository
         self.repo = TaskRepository()
         # Load persisted tasks into in‑memory dict (or use provided dict)
@@ -1167,7 +1166,6 @@ class TaskOrchestrator:
         independent_roots = sum(1 for st in steps if not st.get("depends_on"))
         if len(steps) > 1 and independent_roots > 1:
             return self._execute_parallel_waves(task, steps, timeout_seconds=timeout_seconds)
-
         for step_idx, step_data in enumerate(steps):
             task["current_step_index"] = step_idx
             action_name = step_data.get("action", "")

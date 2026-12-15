@@ -146,8 +146,14 @@ class ApplicationInfo(BaseModel):
     installed: bool = Field(True, description="True if the app is detected as installed")
     discovery_status: Optional[str] = Field(None, description="Notes about discovery (e.g., 'shortcut broken')")
 
-# Alias for backward compatibility
-AppCatalogueItem = ApplicationInfo  # noqa: N801
+class AppCatalogueItem(BaseModel):
+    """Schema representing an application entry returned by /catalogue."""
+    app_id: str = Field(..., description="Stable application identifier")
+    app_name: str = Field(..., description="Human readable application name")
+    executable: Optional[str] = Field(None, description="Executable filename or target")
+    allowlisted: bool = Field(False, description="Whether the application is allowlisted for direct launch")
+    category: Optional[str] = Field(None, description="Optional application category")
+    aliases: List[str] = Field(default_factory=list, description="Known aliases")
 
 class LaunchTestResult(BaseModel):
     """Result of a lightweight launch‑test for an application."""

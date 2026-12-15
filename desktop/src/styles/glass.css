@@ -1,0 +1,233 @@
+/* =============================================================================
+   OMNICOMPANION AI — REUSABLE GLASSMORPHISM & MOTION DESIGN SYSTEM
+   =============================================================================
+   Provides:
+   - Reusable .glass-surface, .glass-panel, .glass-card, .glass-pill,
+     .glass-input, .glass-dropdown, .glass-modal primitives
+   - Graceful fallback when backdrop-filter is unsupported
+   - Subtle ambient gradient mesh & soft floating light animations
+   - Smooth page & interactive transitions
+   - Full prefers-reduced-motion support
+   ============================================================================= */
+
+.glass-surface {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-glass), inset 0 1px 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(140%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(140%);
+}
+
+.glass-panel {
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-glass), inset 0 1px 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(145%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(145%);
+}
+
+.glass-card {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm), inset 0 1px 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(var(--glass-blur-sm)) saturate(135%);
+  backdrop-filter: blur(var(--glass-blur-sm)) saturate(135%);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 0.22s ease,
+              box-shadow 0.22s ease,
+              background-color 0.22s ease;
+}
+
+.glass-card:hover {
+  border-color: var(--glass-border-strong);
+  box-shadow: var(--shadow-md), inset 0 1px 0 var(--glass-highlight);
+}
+
+.glass-pill {
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  box-shadow: var(--shadow-sm), inset 0 1px 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(var(--glass-blur-sm)) saturate(135%);
+  backdrop-filter: blur(var(--glass-blur-sm)) saturate(135%);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 0.18s ease,
+              background-color 0.18s ease,
+              box-shadow 0.18s ease;
+}
+
+.glass-pill:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--accent-primary-border);
+  box-shadow: var(--shadow-md), var(--glow-primary);
+}
+
+.glass-input {
+  background: var(--bg-input);
+  border: 1px solid var(--glass-border);
+  color: var(--text-primary);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.glass-input:focus-within,
+.glass-input:focus {
+  border-color: var(--accent-primary);
+  box-shadow: var(--focus-ring);
+}
+
+.glass-dropdown,
+.glass-modal {
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: blur(22px) saturate(150%);
+  animation: modal-pop-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Graceful fallback when backdrop-filter is unsupported */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-surface,
+  .glass-panel,
+  .glass-card,
+  .glass-pill,
+  .glass-dropdown,
+  .glass-modal,
+  .mc-sidebar,
+  .mc-topbar,
+  .mc-card,
+  .avatar-floating-chatbox {
+    background: var(--glass-bg-fallback) !important;
+  }
+}
+
+/* ── Ambient Animated Background Orbs & Subtle Particles ───────────────────── */
+.ambient-backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.ambient-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(68px);
+  opacity: 0.85;
+  will-change: transform;
+}
+
+.ambient-orb-1 {
+  width: 480px;
+  height: 480px;
+  top: -140px;
+  right: -80px;
+  background: radial-gradient(circle, var(--orb-1) 0%, transparent 70%);
+  animation: orb-drift-a 22s ease-in-out infinite alternate;
+}
+
+.ambient-orb-2 {
+  width: 440px;
+  height: 440px;
+  bottom: -160px;
+  left: 14%;
+  background: radial-gradient(circle, var(--orb-2) 0%, transparent 72%);
+  animation: orb-drift-b 26s ease-in-out infinite alternate;
+}
+
+.ambient-orb-3 {
+  width: 340px;
+  height: 340px;
+  top: 38%;
+  left: 48%;
+  background: radial-gradient(circle, var(--orb-3) 0%, transparent 72%);
+  animation: orb-drift-c 30s ease-in-out infinite alternate;
+}
+
+.ambient-particles {
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle at 18% 26%, var(--accent-primary-soft) 0, transparent 2.5px),
+    radial-gradient(circle at 74% 18%, var(--accent-secondary-soft) 0, transparent 3px),
+    radial-gradient(circle at 86% 68%, var(--accent-primary-soft) 0, transparent 2px),
+    radial-gradient(circle at 34% 78%, var(--accent-secondary-soft) 0, transparent 2.5px),
+    radial-gradient(circle at 58% 44%, var(--accent-primary-soft) 0, transparent 2px);
+  opacity: 0.7;
+  animation: particles-float 28s ease-in-out infinite alternate;
+}
+
+@keyframes orb-drift-a {
+  0%   { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(-44px, 32px, 0) scale(1.08); }
+}
+
+@keyframes orb-drift-b {
+  0%   { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(38px, -28px, 0) scale(1.06); }
+}
+
+@keyframes orb-drift-c {
+  0%   { transform: translate3d(0, 0, 0) scale(0.96); }
+  100% { transform: translate3d(-26px, -24px, 0) scale(1.05); }
+}
+
+@keyframes particles-float {
+  0%   { transform: translate3d(0, 0, 0); }
+  100% { transform: translate3d(12px, -14px, 0); }
+}
+
+@keyframes page-fade-slide {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modal-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.page-transition-wrap {
+  animation: page-fade-slide 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* ── Reduced Motion Support ────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .ambient-orb,
+  .ambient-particles,
+  .page-transition-wrap,
+  .glass-dropdown,
+  .glass-modal {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .glass-card,
+  .glass-pill,
+  .mc-nav-btn,
+  .mc-btn-pill,
+  .mc-chip-btn {
+    transition: none !important;
+  }
+}

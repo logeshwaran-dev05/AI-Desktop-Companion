@@ -90,6 +90,15 @@ class ApplicationCatalogue:
         # 2. Exact match by normalized display name
         if norm_query in self._records_by_name:
             rec = self._records_by_name[norm_query]
+            # Prefer canonical Start Menu / Start Apps / built-in records over raw App Paths exe stems
+            if rec.source == "app_paths" and norm_query in self._records_by_alias:
+                preferred = [
+                    r for r in self._records_by_alias[norm_query]
+                    if r.source in ("start_apps", "start_menu_user", "start_menu_all_users", "system_builtin")
+                ]
+                unique_preferred = list({r.normalized_name: r for r in preferred}.values())
+                if len(unique_preferred) == 1:
+                    rec = unique_preferred[0]
             return self._validate_and_return_match(norm_query, rec, verify_existence=verify_existence)
 
         # 3. Exact alias match

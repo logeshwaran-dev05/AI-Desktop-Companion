@@ -755,6 +755,5 @@ class TestTaskPlanner(unittest.TestCase):
         self.assertTrue(reels.steps[0].parameters.get("auto_scroll"))
         self.assertEqual(reels.steps[0].parameters.get("duration_seconds"), 600)
 
-
 if __name__ == "__main__":
     unittest.main()
