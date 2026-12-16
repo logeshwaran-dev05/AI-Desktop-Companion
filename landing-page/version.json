@@ -1,10 +1,10 @@
 {
-  "version": "1.0.28",
+  "version": "1.0.29",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-12-16",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Fixed logical PC-first app/file resolution (stops hijacking File Explorer and uninstalled-PHRASE_MAP apps to Google Search, only falling back to Google when not found on PC) and fixed Win11 DPI-aware Notepad detection, focusing, and verified typing."
+  "releaseNotes": "Added interactive multi-turn conversation memory ('it'/'that' pronoun & follow-up target resolution), clickable contextual quick-reply chips inside the existing floating chatbox, and persistent chatbox visibility for conversational/telemetry answers."
 }

@@ -336,9 +336,18 @@ const JARVIS_SYSTEM_PROMPT = [
  * Calls local Ollama (if running) or configured OpenAI-compatible API to plan
  * unseen natural-language commands into validated JM Vertex actions or answers.
  */
-async function planWithJarvisLLM(userText) {
+async function planWithJarvisLLM(userText, history = []) {
   const cfg = getJarvisConfig();
   const ollamaModel = await detectOllamaModel(cfg);
+  const recentHistory = Array.isArray(history) ? history.slice(-4) : [];
+  const chatMessages = [
+    { role: 'system', content: JARVIS_SYSTEM_PROMPT },
+    ...recentHistory.flatMap((turn) => [
+      { role: 'user', content: String(turn.user || '') },
+      { role: 'assistant', content: String(turn.assistant || '') },
+    ]),
+    { role: 'user', content: userText },
+  ];
 
   let rawJsonText = null;
   if (ollamaModel && (cfg.provider === 'auto' || cfg.provider === 'ollama')) {
@@ -349,10 +358,7 @@ async function planWithJarvisLLM(userText) {
         model: ollamaModel,
         stream: false,
         format: 'json',
-        messages: [
-          { role: 'system', content: JARVIS_SYSTEM_PROMPT },
-          { role: 'user', content: userText },
-        ],
+        messages: chatMessages,
       },
       12000
     );
@@ -365,10 +371,7 @@ async function planWithJarvisLLM(userText) {
       {
         model: cfg.apiModel || 'gpt-4o-mini',
         response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: JARVIS_SYSTEM_PROMPT },
-          { role: 'user', content: userText },
-        ],
+        messages: chatMessages,
       },
       12000
     );

@@ -71,6 +71,7 @@ export interface TargetInfo {
   destination: { x: number; y: number }
   destinationType: 'desktop-shortcut' | 'taskbar-fallback' | 'grid-fallback'
   explanation: string
+  suggestions?: string[]
 }
 
 /**

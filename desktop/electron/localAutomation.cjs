@@ -106,6 +106,50 @@ const DEFAULT_TYPED_SAMPLE =
   'Your AI Desktop Companion is ready to help with your daily tasks.\n' +
   'Have a productive and awesome day!';
 
+// Interactive multi-turn conversation & context state (preserves last target/AI/history)
+const conversationState = {
+  lastTarget: null,
+  lastAiSource: null,
+  history: [],
+};
+
+function rememberTarget(info) {
+  if (!info || info.kind === 'active') return;
+  conversationState.lastTarget = info;
+  if (info.isAiWeb) {
+    conversationState.lastAiSource = info;
+  }
+}
+
+function resolveWithContext(rawTarget) {
+  const clean = String(rawTarget || '').trim().toLowerCase();
+  if (['it', 'that', 'this', 'this app', 'that app', 'that window', 'same window'].includes(clean)) {
+    return conversationState.lastTarget || resolveTargetInfo('active_window');
+  }
+  return resolveTargetInfo(rawTarget);
+}
+
+function buildFollowUpSuggestions(clauses, results) {
+  const joined = clauses.join(' ').toLowerCase();
+  const last = conversationState.lastTarget;
+  if (results.some((r) => String(r.displayName || '').includes('Diagnostics') || String(r.displayName || '').includes('Battery'))) {
+    return ['Check IP', 'Open Task Manager', 'List files on desktop'];
+  }
+  if (/^(?:hi|hello|hey|who are you|what can you do)/i.test(joined)) {
+    return ['System status', 'Open Notepad and type hi', 'Type in GPT write leave mail and paste in mail'];
+  }
+  if (last && last.id === 'notepad') {
+    return ['Type Hello World in it', 'Paste in it', 'Close it'];
+  }
+  if (last && last.isAiWeb) {
+    return ['Copy from GPT and paste at Gmail', 'Copy from GPT and paste at Notepad', 'Close it'];
+  }
+  if (last && (last.kind === 'app' || last.kind === 'web' || last.kind === 'url')) {
+    return [`Minimize ${last.displayName}`, 'Take a screenshot', `Close ${last.displayName}`];
+  }
+  return ['System status', 'Open File Explorer', 'Open Notepad and type hi'];
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -957,6 +1001,8 @@ async function executeSingleClause(clause, allowLlm = true) {
   const aiWorkflow = parseAiWorkflowCommand(text);
   if (aiWorkflow) {
     const { aiInfo, promptBody, destTarget, recipientEmail } = aiWorkflow;
+    rememberTarget(destTarget || aiInfo);
+    if (!destTarget) conversationState.lastAiSource = aiInfo;
     let submitted = false;
 
     if (aiInfo.id === 'chatgpt' && promptBody && promptBody.length <= 800) {
@@ -1031,7 +1077,8 @@ async function executeSingleClause(clause, allowLlm = true) {
     /^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run)\s+([a-z0-9_.\-/: ]+?)\s+and\s+(?:type|write|enter)\s+(.+)$/i
   );
   if (openTypeMatch) {
-    const targetInfo = resolveTargetInfo(openTypeMatch[1]);
+    const targetInfo = resolveWithContext(openTypeMatch[1]);
+    rememberTarget(targetInfo);
     let content = resolveSampleOrLiteralText(openTypeMatch[2]);
     // If user asked to compose creative/AI text inside an editor ("open notepad and write a poem about AI")
     // try local JARVIS LLM first when available, falling back smoothly to the sample/literal text
@@ -1061,8 +1108,11 @@ async function executeSingleClause(clause, allowLlm = true) {
     /^copy(?:\s+(?:from|of)\s+([a-z0-9_.\-/: ]+?))?\s+and\s+paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-z0-9_.\-/: ]+))?$/i
   );
   if (copyPasteMatch) {
-    const srcInfo = resolveTargetInfo(copyPasteMatch[1] || 'active_window');
-    const dstInfo = resolveTargetInfo(copyPasteMatch[2] || 'active_window');
+    const srcInfo = copyPasteMatch[1]
+      ? resolveWithContext(copyPasteMatch[1])
+      : (conversationState.lastAiSource || resolveTargetInfo('active_window'));
+    const dstInfo = resolveWithContext(copyPasteMatch[2] || 'active_window');
+    rememberTarget(dstInfo);
     const copied = await copyFromTarget(srcInfo, { isAiCapture: Boolean(srcInfo.isAiWeb) });
     if (!copied.ok) {
       return {
@@ -1101,10 +1151,38 @@ async function executeSingleClause(clause, allowLlm = true) {
     };
   }
 
-  // 5. Standalone paste [in|into|to|at|on <dest>]
-  const pasteOnly = text.match(/^paste(?:\s+(?:it\s+)?(?:in|into|to|at|on)\s+([a-z0-9_.\-/: ]+))?$/i);
+  // 5. Standalone paste [in|into|to|at|on <dest>] (supports "now paste it in mail" or "paste in it")
+  const pasteOnly = text.match(/^(?:now\s+)?paste(?:\s+(?:it|that))?(?:\s+(?:in|into|to|at|on)\s+([a-z0-9_.\-/: ]+))?$/i);
   if (pasteOnly) {
-    const dstInfo = resolveTargetInfo(pasteOnly[1] || 'active_window');
+    const dstInfo = resolveWithContext(pasteOnly[1] || 'active_window');
+    rememberTarget(dstInfo);
+    // If previous turn asked ChatGPT/Gemini/Claude and user now asks "paste it in mail/notepad", capture AI response first!
+    if (conversationState.lastAiSource && conversationState.lastAiSource.id !== dstInfo.id) {
+      const cap = await copyFromTarget(conversationState.lastAiSource, { isAiCapture: true });
+      if (cap.ok && dstInfo.id === 'gmail') {
+        const { subject, body } = extractEmailSubjectAndBody(cap.text, 'Drafted Email');
+        await openGmailComposeWithDraft({ subject, body });
+        return {
+          success: true,
+          displayName: `${conversationState.lastAiSource.displayName} → Gmail Compose`,
+          message: `Copied from ${conversationState.lastAiSource.displayName} and opened Gmail Compose ("${subject}").`,
+        };
+      }
+      if (cap.ok) {
+        const pastedOk = await pasteTextToTarget(dstInfo, cap.text);
+        return {
+          success: pastedOk,
+          displayName: dstInfo.displayName,
+          message: pastedOk ? `Captured from ${conversationState.lastAiSource.displayName} and pasted into ${dstInfo.displayName}.` : `Failed to paste into ${dstInfo.displayName}.`,
+        };
+      }
+    }
+    if (dstInfo.id === 'gmail') {
+      const cp = await copyFromTarget(resolveTargetInfo('active_window'));
+      const { subject, body } = extractEmailSubjectAndBody(cp.text || '', 'Drafted Email');
+      await openGmailComposeWithDraft({ subject, body });
+      return { success: true, displayName: 'Gmail Compose', message: `Opened Gmail Compose ("${subject}").` };
+    }
     const pastedOk = await pasteTextToTarget(dstInfo, '', { pasteExistingClipboard: true });
     return {
       success: pastedOk,
@@ -1113,19 +1191,24 @@ async function executeSingleClause(clause, allowLlm = true) {
     };
   }
 
-  // 6. Standalone type / write [in|into|inside|at <dest>]
+  // 6. Standalone type / write [in|into|inside|at <dest|it>] (uses lastTarget when user opened an app right before!)
   const typeOnly = text.match(/^(?:(?:please|can you|could you)\s+)?(?:type|write|enter)\s+(.+)$/i);
   if (typeOnly) {
     let content = typeOnly[1].trim();
-    let dstInfo = resolveTargetInfo('active_window');
+    let dstInfo =
+      conversationState.lastTarget &&
+      ['notepad', 'vscode', 'chatgpt', 'gemini', 'claude', 'whatsapp', 'docs'].includes(conversationState.lastTarget.id)
+        ? conversationState.lastTarget
+        : resolveTargetInfo('active_window');
     const inTarget = content.match(/^(.+?)\s+(?:in|into|inside|at)\s+([a-z0-9_.\-/: ]+)$/i);
     if (inTarget) {
-      const cand = resolveTargetInfo(inTarget[2]);
+      const cand = resolveWithContext(inTarget[2]);
       if (cand.kind === 'app' || cand.kind === 'web' || cand.kind === 'url') {
         content = inTarget[1].trim();
         dstInfo = cand;
       }
     }
+    rememberTarget(dstInfo);
     const finalContent = resolveSampleOrLiteralText(content);
     const ok = await pasteTextToTarget(dstInfo, finalContent, { pressEnter: false });
     return {
@@ -1135,11 +1218,14 @@ async function executeSingleClause(clause, allowLlm = true) {
     };
   }
 
-  // 7. Close / Minimize / Maximize windows
+  // 7. Close / Minimize / Maximize windows (supports "close it", "minimize it", "maximize it")
   const closeMatch = text.match(/^(?:(?:please|can you|could you)\s+)?close\s+(.+)$/i);
   if (closeMatch) {
-    const tgt = resolveTargetInfo(closeMatch[1].trim());
-    if (tgt.kind === 'active' || ['window', 'tab', 'this', 'it'].includes(closeMatch[1].trim().toLowerCase())) {
+    const rawClose = closeMatch[1].trim().toLowerCase();
+    const tgt = ['it', 'that', 'this app', 'that app', 'that window'].includes(rawClose) && conversationState.lastTarget
+      ? conversationState.lastTarget
+      : resolveTargetInfo(closeMatch[1].trim());
+    if (tgt.kind === 'active' || ['window', 'tab', 'this'].includes(rawClose)) {
       const ok = await sendWin32Hotkey(['ctrl', 'w']);
       return {
         success: ok,
@@ -1153,6 +1239,9 @@ async function executeSingleClause(clause, allowLlm = true) {
       5000
     );
     const closed = res.ok && res.stdout.includes('CLOSED');
+    if (closed && conversationState.lastTarget && conversationState.lastTarget.id === tgt.id) {
+      conversationState.lastTarget = null;
+    }
     return {
       success: closed,
       displayName: tgt.displayName,
@@ -1165,7 +1254,7 @@ async function executeSingleClause(clause, allowLlm = true) {
     const isMax = winStateMatch[1].toLowerCase() === 'maximize';
     const cmdShow = isMax ? 3 : 6;
     const rawTgt = (winStateMatch[2] || '').trim();
-    const tgt = rawTgt ? resolveTargetInfo(rawTgt) : null;
+    const tgt = rawTgt ? resolveWithContext(rawTgt) : (conversationState.lastTarget || null);
     const hintArrayPs = tgt ? tgt.windowHints.filter(Boolean).map((h) => `'${escapePsSingle(h)}'`).join(',') : '';
     const script = hintArrayPs
       ? `${WIN32_CSHARP_TYPE}\n$h = [VertexWin32]::FindWindowByHints(@(${hintArrayPs}))\nif ([VertexWin32]::SetWindowState($h, ${cmdShow})) { Write-Output 'OK' }`
@@ -1301,7 +1390,7 @@ async function executeSingleClause(clause, allowLlm = true) {
 
   // Try JARVIS LLM planning/answering for unrecognized commands or open-ended requests
   if (allowLlm && targetInfo.kind === 'window') {
-    const llmPlan = await planWithJarvisLLM(text);
+    const llmPlan = await planWithJarvisLLM(text, conversationState.history);
     if (llmPlan) {
       if (llmPlan.mode === 'actions' && llmPlan.actions.length > 0) {
         const subResults = [];
@@ -1325,6 +1414,7 @@ async function executeSingleClause(clause, allowLlm = true) {
     }
   }
 
+  rememberTarget(targetInfo);
   const launchRes = await launchApp(targetInfo.kind === 'window' ? openClean : targetInfo.id);
   const durationWatch = durationSeconds > 0
     ? { targetHint: launchRes.displayName || 'YouTube', durationSeconds, autoScroll: /shorts/i.test(openClean) }
@@ -1374,7 +1464,12 @@ async function executeLocalAutomation(rawText) {
   const anySucceeded = results.some((r) => r.success);
   const combinedDisplay = results.map((r) => r.displayName).filter(Boolean).join(' + ') || rawText;
   const summaryMessages = results.map((r) => r.message || r.error).filter(Boolean);
+  const explanation = summaryMessages.join(' ') || `Completed ${combinedDisplay}.`;
   const durationWatch = results.map((r) => r.durationWatch).find(Boolean);
+  const suggestions = buildFollowUpSuggestions(clauses, results);
+
+  conversationState.history.push({ user: rawText, assistant: explanation });
+  if (conversationState.history.length > 6) conversationState.history.shift();
 
   return {
     success: allSucceeded || anySucceeded,
@@ -1382,7 +1477,8 @@ async function executeLocalAutomation(rawText) {
     displayName: combinedDisplay,
     mode: 'real',
     normalizedCommand: normalized,
-    explanation: summaryMessages.join(' ') || `Completed ${combinedDisplay}.`,
+    explanation,
+    suggestions,
     durationWatch,
     error: allSucceeded ? undefined : summaryMessages.join(' '),
   };
@@ -1395,4 +1491,5 @@ module.exports = {
   extractEmailSubjectAndBody,
   splitCompoundClauses,
   executeLocalAutomation,
+  conversationState,
 };

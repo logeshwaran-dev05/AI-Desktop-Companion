@@ -57,6 +57,7 @@ export type Message = {
   time: string
   launchResult?: LaunchResult
   matches?: Array<{ name: string; path: string; isFolder?: boolean; extension?: string }>
+  suggestions?: string[]
   phase?: string
   step?: number
 }
@@ -704,8 +705,15 @@ export default function App() {
       }
     }
 
-    // When a task is launched from the floating chatbox, collapse it so Doraemon travels alone
-    if (isChatboxOpen) {
+    const isInteractiveChatCmd =
+      !specificChoice &&
+      /^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk|storage|ip(?:\s+address)?|network(?:\s+status)?)|(?:list|show|check)\s+(?:the\s+)?files\b|(?:run\s+(?:cmd|command)|whoami|hostname|ipconfig|git\s+status)|(?:explain|define|summarize|tell\s+me))/i.test(
+        rawText.trim()
+      )
+
+    // When a physical desktop task is launched from the floating chatbox, collapse it so Doraemon travels alone;
+    // keep chatbox open for conversational replies, telemetry, and interactive queries
+    if (isChatboxOpen && !isInteractiveChatCmd) {
       setIsChatboxOpen(false)
       if (window.companionAPI?.setChatboxOpen) {
         window.companionAPI.setChatboxOpen(false)
@@ -842,7 +850,7 @@ export default function App() {
 
     const shouldRunLocalFallback =
       !specificChoice &&
-      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen|folder|cmd|powershell)\b/i.test(typoPreCheck))
+      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen|folder|cmd|powershell)\b|\b(?:close|minimize|maximize|paste\s+in|type\s+in)\s+(?:it|that)\b/i.test(typoPreCheck))
 
     const isHumanActivityCmd =
       !specificChoice &&
@@ -879,6 +887,7 @@ export default function App() {
                 destination: { x: 0, y: 0 },
                 destinationType: 'taskbar-fallback',
                 explanation: localRes?.explanation || (localRes?.success ? `${localRes.displayName || displayName} completed.` : localRes?.error || reason || ''),
+                suggestions: localRes?.suggestions,
               },
             }
             return
@@ -1100,7 +1109,8 @@ export default function App() {
         ? taskResult.targetInfo.explanation
         : null
       if (backendReply) {
-        setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: backendReply, time: timeStr }])
+        const sug = taskResult.targetInfo?.suggestions
+        setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: backendReply, suggestions: sug, time: timeStr }])
         ttsService.speak(backendReply, 'success')
       } else {
         ttsService.speakSuccess(taskResult.displayName)
@@ -1595,6 +1605,21 @@ export default function App() {
                             >
                               <span className="clarification-chip-name">{m.isFolder ? '📁 ' : '📄 '}{m.name}</span>
                               <span className="clarification-chip-path">{m.path}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {item.suggestions && item.suggestions.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
+                          {item.suggestions.map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              className="mc-chip-btn"
+                              style={{ fontSize: 10, padding: '3px 8px' }}
+                              onClick={() => handleLaunchApp(sug)}
+                            >
+                              {sug}
                             </button>
                           ))}
                         </div>

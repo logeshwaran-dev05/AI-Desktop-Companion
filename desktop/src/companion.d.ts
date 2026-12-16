@@ -16,6 +16,7 @@ export interface TargetInfo {
   destination: { x: number; y: number };
   destinationType: 'desktop-shortcut' | 'taskbar-fallback' | 'grid-fallback';
   explanation: string;
+  suggestions?: string[];
 }
 
 export interface DesktopTaskResult extends IpcLaunchResult {
@@ -119,7 +120,7 @@ export interface CompanionAPI {
   onUpdateCompleted?: (callback: (res: UpdateApplyResult) => void) => () => void;
 
   startDurationWatch?: (data: { targetHint: string; durationSeconds: number; autoScroll?: boolean }) => Promise<boolean>;
-  executeLocalAutomation?: (rawCommand: string) => Promise<IpcLaunchResult & { explanation?: string; normalizedCommand?: string; durationWatch?: { targetHint: string; durationSeconds: number; autoScroll?: boolean } }>;
+  executeLocalAutomation?: (rawCommand: string) => Promise<IpcLaunchResult & { explanation?: string; normalizedCommand?: string; suggestions?: string[]; durationWatch?: { targetHint: string; durationSeconds: number; autoScroll?: boolean } }>;
   getJarvisStatus?: () => Promise<{ ollamaConnected: boolean; ollamaModel: string | null; hasApiKey: boolean; provider: string }>;
   setJarvisConfig?: (patch: { provider?: string; ollamaUrl?: string; ollamaModel?: string; apiKey?: string; apiBaseUrl?: string; apiModel?: string }) => Promise<any>;
   respondDurationAlert?: (decision: 'continue' | 'close', extendSeconds?: number) => Promise<{ success: boolean; action: string; durationSeconds?: number }>;

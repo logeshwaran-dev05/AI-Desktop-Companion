@@ -6,7 +6,7 @@ const https = require('https');
 const { spawn, execSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { launchApp, APP_REGISTRY, waitForProcess } = require('./appLauncher.cjs');
-const { executeLocalAutomation } = require('./localAutomation.cjs');
+const { executeLocalAutomation, resolveTargetInfo, conversationState } = require('./localAutomation.cjs');
 const { getJarvisStatus, setJarvisConfig } = require('./jarvisBrain.cjs');
 const {
   resolveDestination,
@@ -837,6 +837,15 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
   effectiveQuery = effectiveQuery
     .replace(/\s+(?:for\s+)?(?:\d+|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s*[?.!]*$/i, '')
     .trim();
+
+  if (isExplorerApp || targetQuery) {
+    try {
+      const remembered = resolveTargetInfo(appId || displayName || targetQuery);
+      if (remembered && remembered.kind !== 'active') {
+        conversationState.lastTarget = remembered;
+      }
+    } catch {}
+  }
 
   console.log(`[Electron] Starting destination-based task for "${targetQuery}" query="${effectiveQuery}" actionType="${effectiveActionType}" in ${executionMode} mode (kind: ${targetKind || 'auto'})`);
 
