@@ -7,6 +7,7 @@ const { spawn, execSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { launchApp, APP_REGISTRY, waitForProcess } = require('./appLauncher.cjs');
 const { executeLocalAutomation } = require('./localAutomation.cjs');
+const { getJarvisStatus, setJarvisConfig } = require('./jarvisBrain.cjs');
 const {
   resolveDestination,
   getStartButtonCoordinates,
@@ -1483,6 +1484,14 @@ ipcMain.handle('companion:wake-avatar', () => {
 
 ipcMain.handle('companion:execute-local-automation', async (_event, rawCommand) => {
   return executeLocalAutomation(String(rawCommand || ''));
+});
+
+ipcMain.handle('companion:jarvis-status', async () => {
+  return getJarvisStatus();
+});
+
+ipcMain.handle('companion:jarvis-config', async (_event, patch) => {
+  return setJarvisConfig(patch || {});
 });
 
 ipcMain.handle('companion:start-duration-watch', (_event, data = {}) => {

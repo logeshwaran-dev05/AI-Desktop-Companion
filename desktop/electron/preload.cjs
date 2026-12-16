@@ -68,9 +68,11 @@ contextBridge.exposeInMainWorld('companionAPI', {
   },
 
   /**
-   * Local Win32 & Multi-Command Automation Fallback (runs when Python port 8000 is offline)
+   * Local Win32 & Multi-Command Automation Fallback + JARVIS Brain Config
    */
   executeLocalAutomation: (rawCommand) => ipcRenderer.invoke('companion:execute-local-automation', rawCommand),
+  getJarvisStatus: () => ipcRenderer.invoke('companion:jarvis-status'),
+  setJarvisConfig: (patch) => ipcRenderer.invoke('companion:jarvis-config', patch),
 
   /**
    * Timed Media Alert & Extension Controls

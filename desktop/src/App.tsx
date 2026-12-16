@@ -824,25 +824,31 @@ export default function App() {
 
     const isMultiClause =
       !specificChoice &&
-      (/\b(?:and)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|minimize|maximize|mute|unmute|press|hit|screenshot|check|lock|copy|get\s+(?:the\s+)?info(?:rmation)?|notepad|calc(?:ulator)?|chrome|edge|paint|code|vscode|youtube|spotify|whatsapp|gmail|mail|settings|task\s+manager)\b|[;&]|(?:\bthen\b|\bafter\s+that\b|\bnext\b)|,\s*(?:open|launch|start|play|search|type|write|close|minimize|maximize|calc(?:ulator)?|notepad|chrome|paint|youtube|spotify|whatsapp|gmail)/i.test(
+      (/\b(?:and)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|minimize|maximize|mute|unmute|press|hit|screenshot|check|lock|create|make|list|run|copy|get\s+(?:the\s+)?info(?:rmation)?|notepad|calc(?:ulator)?|chrome|edge|paint|code|vscode|youtube|spotify|whatsapp|gmail|mail|settings|task\s+manager)\b|[;&]|(?:\bthen\b|\bafter\s+that\b|\bnext\b)|,\s*(?:open|launch|start|play|search|type|write|close|minimize|maximize|create|make|run|calc(?:ulator)?|notepad|chrome|paint|youtube|spotify|whatsapp|gmail)/i.test(
         typoPreCheck
       ))
 
     const isJarvisQuery =
       !specificChoice &&
-      /^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows))[?.!]*$/i.test(
+      (/^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows))[?.!]*$/i.test(
         typoPreCheck
-      )
+      ) ||
+        /^(?:(?:please|can you|could you)\s+)?(?:create|make|new|list|show|check|open)\s+(?:a\s+|the\s+|my\s+)?(?:folder|directory|dir|file|files|desktop|downloads?|documents?|pictures)\b/i.test(
+          typoPreCheck
+        ) ||
+        /^(?:(?:please|can you|could you)\s+)?(?:run\s+(?:cmd|command|shell|terminal)|cmd|powershell)\s*:?\s+.+$/i.test(typoPreCheck) ||
+        /^(?:ipconfig|whoami|hostname|systeminfo|ver|git\s+status|node\s+-v|python\s+--version|ping\s+[a-z0-9.-]+|netstat(?:\s+-[a-z]+)*)$/i.test(typoPreCheck) ||
+        /^(?:explain|define|summarize|tell\s+me\s+(?:a\s+joke|about)|why\s+|how\s+(?:do|to|does)|what\s+(?:is|are)\s+)/i.test(typoPreCheck))
 
     const shouldRunLocalFallback =
       !specificChoice &&
-      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen)\b/i.test(typoPreCheck))
+      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen|folder|cmd|powershell)\b/i.test(typoPreCheck))
 
     const isHumanActivityCmd =
       !specificChoice &&
       (isMultiClause ||
         isJarvisQuery ||
-        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|close|minimize|maximize|mute|unmute|volume|screenshot|pause|next\s+track|previous\s+track|lock|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|close|minimize|maximize|mute|unmute|volume|screenshot|pause|next\s+track|previous\s+track|lock|create|make|list|run\s+cmd|powershell|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
           typoPreCheck
         ))
 
@@ -901,25 +907,22 @@ export default function App() {
       }
 
       try {
-        const fetchBackend = async () => {
-          return fetch('http://127.0.0.1:8000/tasks/run', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              text: normalizedCmd,
-              auto_approve: true,
-              timeout_seconds: isMultiClause ? 45 : 30,
-            }),
-          })
+        // Fast health check avoids 2s Chromium TCP refusal wait when Python port 8000 is offline
+        const healthProbe = await fetch('http://127.0.0.1:8000/health', {
+          signal: AbortSignal.timeout(350),
+        })
+        if (!healthProbe.ok) {
+          throw new Error(`Backend health HTTP ${healthProbe.status}`)
         }
-        let backendResp: Response
-        try {
-          backendResp = await fetchBackend()
-        } catch {
-          // Wait briefly in case uvicorn is warming up before falling back locally
-          await new Promise((r) => setTimeout(r, 400))
-          backendResp = await fetchBackend()
-        }
+        const backendResp = await fetch('http://127.0.0.1:8000/tasks/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: normalizedCmd,
+            auto_approve: true,
+            timeout_seconds: isMultiClause ? 45 : 30,
+          }),
+        })
         if (backendResp.ok) {
           const data = await backendResp.json()
           if (data && (data.status === 'completed' || data.requires_clarification)) {

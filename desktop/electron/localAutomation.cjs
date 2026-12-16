@@ -11,6 +11,7 @@ const path = require('path');
 const os = require('os');
 const { execFile } = require('child_process');
 const { APP_REGISTRY, launchApp } = require('./appLauncher.cjs');
+const { tryBuiltInOsAndCmdTask, planWithJarvisLLM } = require('./jarvisBrain.cjs');
 
 const WIN32_HELPER_PS1 = path.join(__dirname, 'win32Helper.ps1');
 
@@ -930,12 +931,16 @@ async function tryJarvisSystemOrChatClause(rawText) {
   return null;
 }
 
-async function executeSingleClause(clause) {
+async function executeSingleClause(clause, allowLlm = true) {
   const text = clause.trim();
 
   // 0. Instant JARVIS conversational & live Windows telemetry queries
   const jarvisRes = await tryJarvisSystemOrChatClause(text);
   if (jarvisRes) return jarvisRes;
+
+  // 0.5. Built-in safe Windows File / Folder / Explorer & CMD/PowerShell tasks
+  const osCmdRes = await tryBuiltInOsAndCmdTask(text, launchApp);
+  if (osCmdRes) return osCmdRes;
 
   // 1. AI prompt -> get response -> paste into mail / app / website
   const aiWorkflow = parseAiWorkflowCommand(text);
@@ -1016,7 +1021,18 @@ async function executeSingleClause(clause) {
   );
   if (openTypeMatch) {
     const targetInfo = resolveTargetInfo(openTypeMatch[1]);
-    const content = resolveSampleOrLiteralText(openTypeMatch[2]);
+    let content = resolveSampleOrLiteralText(openTypeMatch[2]);
+    // If user asked to compose creative/AI text inside an editor ("open notepad and write a poem about AI")
+    // try local JARVIS LLM first when available, falling back smoothly to the sample/literal text
+    if (
+      allowLlm &&
+      /^(?:(?:a|an)\s+)?(?:poem|essay|story|song|quote|joke|letter|leave\s+letter|email|paragraph|summary|script)\b/i.test(content)
+    ) {
+      const gen = await planWithJarvisLLM(`Write concisely (plain text, no markdown fences): ${content}`);
+      if (gen && gen.reply && gen.reply.length > 15) {
+        content = gen.reply;
+      }
+    }
     await ensureTargetFocused(targetInfo);
     if (targetInfo.kind === 'app') await sleep(900);
     const ok = await pasteTextToTarget(targetInfo, content, { pressEnter: false });
@@ -1270,6 +1286,32 @@ async function executeSingleClause(clause) {
       displayName: targetInfo.displayName,
       message: `Opened ${targetInfo.webUrl} in browser.`,
     };
+  }
+
+  // Try JARVIS LLM planning/answering for unrecognized commands or open-ended requests
+  if (allowLlm && targetInfo.kind === 'window') {
+    const llmPlan = await planWithJarvisLLM(text);
+    if (llmPlan) {
+      if (llmPlan.mode === 'actions' && llmPlan.actions.length > 0) {
+        const subResults = [];
+        for (const act of llmPlan.actions.slice(0, 6)) {
+          subResults.push(await executeSingleClause(act, false));
+        }
+        const okAny = subResults.some((s) => s.success);
+        return {
+          success: okAny,
+          displayName: `JARVIS (${llmPlan.modelUsed})`,
+          message: llmPlan.reply || subResults.map((s) => s.message || s.error).filter(Boolean).join(' '),
+        };
+      }
+      if (llmPlan.reply) {
+        return {
+          success: true,
+          displayName: `JARVIS (${llmPlan.modelUsed})`,
+          message: llmPlan.reply,
+        };
+      }
+    }
   }
 
   const launchRes = await launchApp(targetInfo.kind === 'window' ? openClean : targetInfo.id);

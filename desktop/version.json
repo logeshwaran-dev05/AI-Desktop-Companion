@@ -1,10 +1,10 @@
 {
-  "version": "1.0.26",
+  "version": "1.0.27",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-12-16",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Added JARVIS-like conversational & Windows telemetry capabilities (time/date, battery, CPU/RAM/disk/uptime, IP, Settings, Task Manager, screen lock, spoken full answers via Doraemon TTS) while preserving the exact glassmorphism UI frontend."
+  "releaseNotes": "Added full JARVIS Brain (jarvisBrain.cjs + jarvis_brain.py): built-in safe Windows file/folder/CMD execution with destructive command blocking, Ollama/API structured JSON tool-calling for arbitrary unseen commands, and sub-350ms fast backend health check."
 }

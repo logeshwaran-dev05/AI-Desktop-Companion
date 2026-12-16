@@ -809,6 +809,43 @@ class TaskPlanner:
                             )
                         ],
                     )
+            if request.input_type != "jarvis_subaction":
+                try:
+                    from ai_engine.nlp.jarvis_brain import plan_with_jarvis_llm
+                    llm_plan = plan_with_jarvis_llm(text)
+                    if llm_plan:
+                        if llm_plan.get("mode") == "actions" and llm_plan.get("actions"):
+                            all_steps = []
+                            offset = 0
+                            for act in llm_plan["actions"][:6]:
+                                sub = self._process_command(CommandRequest(text=act, input_type="jarvis_subaction", language=request.language))
+                                for st in (sub.steps or []):
+                                    all_steps.append(
+                                        PlanStep(
+                                            step_id=st.step_id + offset,
+                                            action=st.action,
+                                            target=st.target,
+                                            depends_on=[d + offset for d in (st.depends_on or [])],
+                                            expected_outcome=st.expected_outcome,
+                                            parameters=dict(st.parameters or {}),
+                                        )
+                                    )
+                                offset = len(all_steps)
+                            if all_steps:
+                                return self._response(
+                                    intent="multi_step" if len(all_steps) > 1 else all_steps[0].action,
+                                    status="plan_ready",
+                                    message=llm_plan.get("reply") or f"JARVIS planned {len(all_steps)} step(s).",
+                                    steps=all_steps,
+                                )
+                        if llm_plan.get("reply"):
+                            return self._response(
+                                intent="general_question",
+                                status="plan_ready",
+                                message=llm_plan["reply"],
+                            )
+                except Exception:
+                    pass
             return self._response(
                 intent="open_application",
                 status="unsupported",
