@@ -728,7 +728,7 @@ async function launchApp(appId, options = {}) {
     }
 
     console.log(`[Launcher] Attempting native launch for ${appEntry.displayName}`);
-    exec(appEntry.launchCommand, { windowsHide: false }, () => { });
+    exec(appEntry.launchCommand, { windowsHide: true }, () => { });
 
     // Verify native process within 1.8 seconds
     const isNativeRunning = await waitForProcess(appEntry.processNames, 1800);
