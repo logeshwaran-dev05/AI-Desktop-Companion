@@ -44,7 +44,7 @@ const APP_REGISTRY = [
   {
     id: 'explorer',
     displayName: 'File Explorer',
-    aliases: ['explorer', 'files', 'my computer', 'file manager', 'folders'],
+    aliases: ['file explorer', 'windows explorer', 'explorer', 'files', 'my computer', 'file manager', 'folders'],
     launchCommand: 'cmd.exe /c start "" explorer',
     processNames: ['explorer.exe'],
     type: 'native',
@@ -678,9 +678,12 @@ async function launchApp(appId, options = {}) {
   const rawTarget = (appId || '').trim();
   const normalized = rawTarget.toLowerCase();
 
-  // 1. Find entry in registry by ID or alias
+  // 1. Find entry in registry by ID, displayName, or alias
   const appEntry = APP_REGISTRY.find(
-    (a) => a.id === normalized || (a.aliases && a.aliases.includes(normalized))
+    (a) =>
+      a.id === normalized ||
+      a.displayName.toLowerCase() === normalized ||
+      (a.aliases && a.aliases.includes(normalized))
   );
 
   // 2. Handle known Web-first apps (e.g. YouTube, Netflix, ChatGPT)
@@ -720,7 +723,7 @@ async function launchApp(appId, options = {}) {
     // If query is requested for a hybrid app like Spotify with searchUrl
     if (options.query && appEntry.searchUrl) {
       if (appEntry.id === 'spotify') {
-        exec(`cmd.exe /c start spotify:search:${encodeURIComponent(options.query)}`, { windowsHide: false }, () => { });
+        exec(`cmd.exe /c start spotify:search:${encodeURIComponent(options.query)}`, { windowsHide: true }, () => { });
         const isNative = await waitForProcess(appEntry.processNames, 1500);
         if (isNative) {
           return {

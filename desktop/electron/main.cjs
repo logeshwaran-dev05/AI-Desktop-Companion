@@ -979,38 +979,32 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
     };
   }
 
-  // If item was not found anywhere
+  // If item was not found anywhere on the PC
   if (targetInfo.status === 'not_found' || !targetInfo.found) {
-    // Check if it is a hybrid app in APP_REGISTRY with webUrl, searchUrl, or fallbackUrl (e.g. Spotify, WhatsApp)
-    const hybridEntry = !isExplicitFileSearch && APP_REGISTRY && APP_REGISTRY.find(
+    // First check native / hybrid / web entries in APP_REGISTRY before ever searching Google
+    const cleanTargetName = (displayName || targetQuery || '')
+      .replace(/^(?:please\s+)?(?:open|launch|start|run|show|access|find|goto)\s+(?:the\s+)?/i, '')
+      .trim()
+    const cleanCandLower = cleanTargetName.toLowerCase()
+    const registryEntry = !isExplicitFileSearch && APP_REGISTRY && APP_REGISTRY.find(
       (a) => (appId && a.id === appId.toLowerCase()) ||
              a.id === normalizedCandidate ||
-             (a.aliases && a.aliases.includes(normalizedCandidate)) ||
-             (new RegExp('\\b' + a.id + '\\b', 'i')).test(normalizedCandidate) ||
-             (a.aliases && a.aliases.some(alias => (new RegExp('\\b' + alias + '\\b', 'i')).test(normalizedCandidate)))
+             a.id === cleanCandLower ||
+             a.displayName.toLowerCase() === normalizedCandidate ||
+             a.displayName.toLowerCase() === cleanCandLower ||
+             (a.aliases && (a.aliases.includes(normalizedCandidate) || a.aliases.includes(cleanCandLower)))
     );
 
-    if (hybridEntry && (hybridEntry.searchUrl || hybridEntry.webUrl || hybridEntry.fallbackUrl)) {
-      console.log(`[Electron] Native target for "${hybridEntry.displayName}" not found, falling back to web player`);
-      broadcastProgress({
-        step: 4,
-        phase: 'opening',
-        targetName: hybridEntry.displayName,
-        message: effectiveQuery
-          ? (effectiveActionType === 'play'
-              ? `Playing "${effectiveQuery}" on ${hybridEntry.displayName} Web Player...`
-              : `Opening ${hybridEntry.displayName} for "${effectiveQuery}" in browser...`)
-          : `Opening ${hybridEntry.displayName} in browser...`,
-      });
-
-      const launchResult = await launchApp(hybridEntry.id, { query: effectiveQuery, actionType: effectiveActionType });
+    if (registryEntry) {
+      console.log(`[Electron] Launching matched registry target "${registryEntry.displayName}" (${registryEntry.type})`);
+      const launchResult = await launchApp(registryEntry.id, { query: effectiveQuery, actionType: effectiveActionType });
       const finalPhase = launchResult.success ? 'success' : 'failed';
-      const finalMessage = launchResult.message || (launchResult.success ? `Opened ${launchResult.displayName}` : (launchResult.error || 'Failed to launch web fallback'));
+      const finalMessage = launchResult.message || (launchResult.success ? `Opened ${launchResult.displayName}` : (launchResult.error || `Failed to launch ${registryEntry.displayName}`));
 
       broadcastProgress({
         step: 5,
         phase: finalPhase,
-        targetName: hybridEntry.displayName,
+        targetName: registryEntry.displayName,
         message: finalMessage,
       });
 
@@ -1030,13 +1024,45 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
         executionMode,
         targetInfo: {
           status: 'found',
-          destinationType: 'web-fallback',
-          explanation: `Opened ${hybridEntry.displayName} via web player`,
+          destinationType: registryEntry.type === 'native' ? 'taskbar-fallback' : 'web-fallback',
+          explanation: finalMessage,
         },
       };
     }
 
-    const errorMsg = targetInfo.explanation || `Could not find "${targetQuery}" in installed applications or desktop shortcuts.`;
+    // Logical fallback: target was genuinely not found anywhere on this PC -> search Google if sensible
+    const webQuery = cleanTargetName.replace(/[?.!]+$/, '').trim();
+    if (webQuery && !/^[a-zA-Z]:\\/.test(webQuery)) {
+      const searchResult = await launchApp('google', { query: webQuery, actionType: 'search' });
+      const searchMsg = `"${webQuery}" was not found on this PC — opened Google Search instead.`;
+      broadcastProgress({
+        step: 5,
+        phase: searchResult.success ? 'success' : 'failed',
+        targetName: `Google Search: "${webQuery}"`,
+        message: searchMsg,
+      });
+      if (avatarWindow && !avatarWindow.isDestroyed()) {
+        avatarWindow.webContents.send('companion:sync-state', {
+          avatarState: searchResult.success ? 'Success' : 'Error',
+          taskState: searchResult.success ? 'success' : 'failed',
+          isMoving: false,
+        });
+      }
+      return {
+        success: searchResult.success,
+        verified: searchResult.verified,
+        displayName: `Google Search: "${webQuery}"`,
+        message: searchMsg,
+        executionMode,
+        targetInfo: {
+          status: 'found',
+          destinationType: 'taskbar-fallback',
+          explanation: searchMsg,
+        },
+      };
+    }
+
+    const errorMsg = targetInfo.explanation || `Could not find "${targetQuery}" on this PC.`;
     broadcastProgress({
       step: 5,
       phase: 'failed',

@@ -61,6 +61,7 @@ public class VertexWin32 {
         public INPUTUNION u;
     }
 
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc enumProc, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -128,6 +129,7 @@ public class VertexWin32 {
         }
 
         if (wantsNotepad) {
+            // Pass 1: Prefer Notepad window with detected RichEditD2DPT / Edit child
             EnumWindows((hWnd, lParam) => {
                 if (!IsWindowVisible(hWnd)) return true;
                 StringBuilder sbClass = new StringBuilder(128);
@@ -137,6 +139,23 @@ public class VertexWin32 {
                         found = hWnd;
                         return false;
                     }
+                }
+                return true;
+            }, IntPtr.Zero);
+            if (found != IntPtr.Zero) return found;
+
+            // Pass 2: Fallback for newer Win11 builds where RichEditD2DPT is nested/layered
+            EnumWindows((hWnd, lParam) => {
+                if (!IsWindowVisible(hWnd)) return true;
+                StringBuilder sbClass = new StringBuilder(128);
+                GetClassName(hWnd, sbClass, 128);
+                StringBuilder sbTitle = new StringBuilder(512);
+                GetWindowText(hWnd, sbTitle, 512);
+                string tLow = sbTitle.ToString().ToLowerInvariant();
+                if (tLow.Contains("omnicompanion") || tLow.Contains("jm vertex")) return true;
+                if (sbClass.ToString().Equals("Notepad", StringComparison.OrdinalIgnoreCase) || tLow.Contains("notepad")) {
+                    found = hWnd;
+                    return false;
                 }
                 return true;
             }, IntPtr.Zero);
@@ -167,6 +186,7 @@ public class VertexWin32 {
 
     public static bool FocusHwnd(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return false;
+        try { SetProcessDPIAware(); } catch {}
         if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
         else ShowWindow(hWnd, SW_SHOW);
 
@@ -190,29 +210,44 @@ public class VertexWin32 {
             if (attachedFg) AttachThreadInput(curThread, fgThread, false);
         }
 
-        IntPtr editor = FindEditorChild(hWnd);
-        if (editor != IntPtr.Zero) {
+        IntPtr clickTarget = FindEditorChild(hWnd);
+        bool isMainFrame = false;
+        if (clickTarget == IntPtr.Zero) {
+            StringBuilder sbClass = new StringBuilder(128);
+            GetClassName(hWnd, sbClass, 128);
+            if (sbClass.ToString().Equals("Notepad", StringComparison.OrdinalIgnoreCase)) {
+                clickTarget = hWnd;
+                isMainFrame = true;
+            }
+        }
+
+        if (clickTarget != IntPtr.Zero) {
             RECT r;
-            if (GetWindowRect(editor, out r) && (r.Right - r.Left) > 40 && (r.Bottom - r.Top) > 40) {
-                int cx = r.Left + Math.Min(100, (r.Right - r.Left) / 3);
-                int cy = r.Top + Math.Min(80, (r.Bottom - r.Top) / 3);
+            if (GetWindowRect(clickTarget, out r) && (r.Right - r.Left) > 120 && (r.Bottom - r.Top) > 120) {
+                int cx = (r.Left + r.Right) / 2;
+                int cy = isMainFrame ? Math.Min(r.Bottom - 60, r.Top + 180) : (r.Top + r.Bottom) / 2;
                 POINT pt = new POINT { X = cx, Y = cy };
                 IntPtr hit = WindowFromPoint(pt);
                 uint hitPid;
                 GetWindowThreadProcessId(hit, out hitPid);
                 if (hitPid != pidTgt) {
                     SetWindowPos(hWnd, IntPtr.Zero, 60, 60, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
-                    System.Threading.Thread.Sleep(80);
-                    GetWindowRect(editor, out r);
-                    cx = r.Left + Math.Min(100, (r.Right - r.Left) / 3);
-                    cy = r.Top + Math.Min(80, (r.Bottom - r.Top) / 3);
+                    System.Threading.Thread.Sleep(100);
+                    GetWindowRect(clickTarget, out r);
+                    cx = (r.Left + r.Right) / 2;
+                    cy = isMainFrame ? Math.Min(r.Bottom - 60, r.Top + 180) : (r.Top + r.Bottom) / 2;
+                    pt = new POINT { X = cx, Y = cy };
+                    hit = WindowFromPoint(pt);
+                    GetWindowThreadProcessId(hit, out hitPid);
                 }
-                SetCursorPos(cx, cy);
-                System.Threading.Thread.Sleep(30);
-                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-                System.Threading.Thread.Sleep(20);
-                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-                System.Threading.Thread.Sleep(50);
+                if (hitPid == pidTgt) {
+                    SetCursorPos(cx, cy);
+                    System.Threading.Thread.Sleep(30);
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                    System.Threading.Thread.Sleep(20);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                    System.Threading.Thread.Sleep(60);
+                }
             }
         }
         return GetForegroundWindow() == hWnd;

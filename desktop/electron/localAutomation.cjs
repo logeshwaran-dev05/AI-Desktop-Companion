@@ -408,9 +408,16 @@ async function pasteTextToTarget(targetInfo, text, options = {}) {
 Add-Type -AssemblyName System.Windows.Forms
 ${WIN32_CSHARP_TYPE}
 $h = [IntPtr]::Zero
+$txt = ''
 ${
   hintArrayPs
-    ? `$h = [VertexWin32]::FindWindowByHints(@(${hintArrayPs}))\nif ($h -ne [IntPtr]::Zero) { [void][VertexWin32]::FocusHwnd($h); Start-Sleep -Milliseconds 180 }`
+    ? `$h = [VertexWin32]::FindWindowByHints(@(${hintArrayPs}))
+if ($h -eq [IntPtr]::Zero) {
+  Write-Output 'TARGET_NOT_FOUND'
+  exit 0
+}
+[void][VertexWin32]::FocusHwnd($h)
+Start-Sleep -Milliseconds 180`
     : ''
 }
 ${
@@ -434,7 +441,11 @@ if ($h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
   }
   Start-Sleep -Milliseconds 90
   [VertexWin32]::SendCtrlKey(0x56)
-  Start-Sleep -Milliseconds 160
+  Start-Sleep -Milliseconds 180
+}
+if ($h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
+  Write-Output 'NOT_TYPED'
+  exit 0
 }`
     : ''
 }

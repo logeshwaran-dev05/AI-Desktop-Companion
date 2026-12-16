@@ -165,6 +165,41 @@ const PHRASE_MAP: Array<{ patterns: RegExp[]; appId: string; displayName: string
     appId: 'settings',
     displayName: 'Windows Settings',
   },
+  {
+    patterns: [/task\s*manager|taskmgr/i],
+    appId: 'taskmanager',
+    displayName: 'Task Manager',
+  },
+  {
+    patterns: [/word|winword|microsoft\s*word/i],
+    appId: 'word',
+    displayName: 'Microsoft Word',
+  },
+  {
+    patterns: [/excel|microsoft\s*excel/i],
+    appId: 'excel',
+    displayName: 'Microsoft Excel',
+  },
+  {
+    patterns: [/power\s*point|powerpoint/i],
+    appId: 'powerpoint',
+    displayName: 'PowerPoint',
+  },
+  {
+    patterns: [/vlc/i],
+    appId: 'vlc',
+    displayName: 'VLC Media Player',
+  },
+  {
+    patterns: [/zoom/i],
+    appId: 'zoom',
+    displayName: 'Zoom',
+  },
+  {
+    patterns: [/teams|microsoft\s*teams/i],
+    appId: 'teams',
+    displayName: 'Microsoft Teams',
+  },
 
   // ── Media & Entertainment ──
   {
@@ -403,7 +438,7 @@ export function createInitialTaskProgress(
  * Resolve a natural-language command string to an application intent,
  * extracting query parameters for YouTube playback, web search, or app execution.
  */
-export function resolveAppIntent(rawText: string): ResolvedIntent {
+export function resolveAppIntent(rawText: string): ResolvedIntent | null {
   const raw = (rawText || '').trim()
   // Strip trailing duration clause (e.g., "for 10 min", "for ten minutes", "for half an hour") so fallback search never searches for "ten min"
   const text = raw
@@ -537,15 +572,10 @@ export function resolveAppIntent(rawText: string): ResolvedIntent {
     }
   }
 
-  // 7. Universal Smart Search Fallback:
-  // For any command or question (e.g. "what is the weather", "who is alan turing", etc.),
-  // provide a graceful, instant Google search instead of failing or throwing errors.
-  return {
-    appId: 'google',
-    displayName: 'Google Search',
-    query: text.replace(/^(?:please\s+)?(?:tell me|what is|who is|where is|how to)\s+/i, '').trim() || text,
-    actionType: 'search',
-  }
+  // 7. Return null when command is not an explicit search or web-service match,
+  // allowing Windows PC discovery (Desktop shortcuts, Start Menu, Installed Apps,
+  // and User Files/Folders) to resolve first before ever falling back to Google Search.
+  return null
 }
 
 /** Check whether the text looks like a "launch / open application / navigate destination" intent */
