@@ -1,10 +1,10 @@
 {
-  "version": "1.0.22",
+  "version": "1.0.23",
   "name": "JM Vertex AI Desktop Companion",
-  "releaseDate": "2026-12-13",
+  "releaseDate": "2026-12-16",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Added full end-to-end GPT-to-Gmail Compose workflow ('type in gpt write a leave mail and get info and paste in mail') with automatic subject/body extraction, ChatGPT ?q= prompt submission, chrome header cleanup, and natural-language phrasing support."
+  "releaseNotes": "Merged new frontend UI, glassmorphism light/dark theme toggle, avatar speaking & transition animations, and Doraemon neural/fallback TTS voice engine (PR #20) alongside v1.0.22 GPT-to-Gmail and local Win32 automation."
 }
