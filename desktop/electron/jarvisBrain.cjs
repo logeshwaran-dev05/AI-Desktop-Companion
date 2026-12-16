@@ -123,15 +123,22 @@ function runSafeCmd(command, timeoutMs = 8000) {
       });
       return;
     }
-    exec(command, { windowsHide: true, timeout: timeoutMs, maxBuffer: 512 * 1024 }, (err, stdout, stderr) => {
-      const out = (stdout || '').trim();
-      const errOut = (stderr || '').trim();
-      if (err && !out) {
-        resolve({ ok: false, output: '', error: errOut || err.message });
-        return;
-      }
-      resolve({ ok: true, output: out || errOut || 'Command executed with no output.' });
-    });
+    try {
+      const child = exec(command, { windowsHide: true, timeout: timeoutMs, maxBuffer: 512 * 1024 }, (err, stdout, stderr) => {
+        const out = (stdout || '').trim();
+        const errOut = (stderr || '').trim();
+        if (err && !out) {
+          resolve({ ok: false, output: '', error: errOut || err.message });
+          return;
+        }
+        resolve({ ok: true, output: out || errOut || 'Command executed with no output.' });
+      });
+      child.on('error', (err) => {
+        resolve({ ok: false, output: '', error: (err && err.message) || 'Command spawn failed.' });
+      });
+    } catch (spawnErr) {
+      resolve({ ok: false, output: '', error: (spawnErr && spawnErr.message) || 'Command spawn failed.' });
+    }
   });
 }
 

@@ -147,10 +147,13 @@ function getCanonicalProcessNames(appNameOrTarget, existingProcesses = []) {
  * @returns {Promise<string>}
  */
 function runPowerShellScript(scriptPath, args = []) {
+  const psExe = process.platform === 'win32'
+    ? `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+    : 'powershell.exe';
+
   return new Promise((resolve) => {
     const psArgs = [
       '-NoProfile',
-      '-NonInteractive',
       '-ExecutionPolicy',
       'Bypass',
       '-File',
@@ -158,14 +161,23 @@ function runPowerShellScript(scriptPath, args = []) {
       ...args,
     ];
 
-    execFile('powershell.exe', psArgs, { timeout: 15000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) {
-        console.warn(`[DestinationResolver] PowerShell error on ${scriptPath}:`, stderr || err.message);
+    try {
+      const child = execFile(psExe, psArgs, { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+        if (err) {
+          console.warn(`[DestinationResolver] PowerShell error on ${scriptPath}:`, stderr || err.message);
+          resolve('[]');
+        } else {
+          resolve((stdout || '').trim());
+        }
+      });
+      child.on('error', (err) => {
+        console.warn(`[DestinationResolver] PowerShell spawn error on ${scriptPath}:`, err && err.message);
         resolve('[]');
-      } else {
-        resolve(stdout.trim());
-      }
-    });
+      });
+    } catch (spawnErr) {
+      console.warn(`[DestinationResolver] PowerShell sync spawn error on ${scriptPath}:`, spawnErr && spawnErr.message);
+      resolve('[]');
+    }
   });
 }
 

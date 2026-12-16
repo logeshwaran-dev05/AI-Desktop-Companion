@@ -867,6 +867,7 @@ export default function App() {
 
       const runElectronLocalFallback = async (reason?: string) => {
         if (!shouldRunLocalFallback) return
+        let localErrMsg = ''
         if (window.companionAPI?.executeLocalAutomation) {
           try {
             const localRes = await window.companionAPI.executeLocalAutomation(normalizedCmd)
@@ -892,10 +893,14 @@ export default function App() {
             }
             return
           } catch (localErr) {
+            localErrMsg = localErr instanceof Error ? localErr.message : String(localErr)
             console.warn('[App] Local automation fallback failed:', localErr)
           }
         }
         if (isMultiClause || shouldRunLocalFallback) {
+          const failureDetail = localErrMsg
+            ? `Local automation error: ${localErrMsg}`
+            : reason || 'Automation backend is unavailable to process this command.'
           taskResult = {
             success: false,
             verified: false,
@@ -903,13 +908,13 @@ export default function App() {
             mode: 'real',
             taskState: 'failed',
             executionMode: 'real',
-            error: reason || 'Automation backend is unavailable to process this command.',
+            error: failureDetail,
             targetInfo: {
               foundShortcut: false,
               shortcutPath: null,
               destination: { x: 0, y: 0 },
               destinationType: 'taskbar-fallback',
-              explanation: reason || 'Automation backend is unavailable to process this command.',
+              explanation: failureDetail,
             },
           }
         }

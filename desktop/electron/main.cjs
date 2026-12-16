@@ -566,11 +566,15 @@ let activeElectronScrollTimer = null;
 let activeElectronAlertGraceTimer = null;
 let activeDurationContext = null;
 
+const PS_EXE_PATH = process.platform === 'win32'
+  ? `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  : 'powershell.exe';
+
 function runPowerShellEncoded(scriptText, timeoutMs = 3500) {
   if (process.platform !== 'win32') return '';
   try {
     const encoded = Buffer.from(String(scriptText), 'utf16le').toString('base64');
-    return execSync(`powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`, {
+    return execSync(`"${PS_EXE_PATH}" -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`, {
       windowsHide: true,
       timeout: timeoutMs,
       encoding: 'utf8',
@@ -838,15 +842,6 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
     .replace(/\s+(?:for\s+)?(?:\d+|half\s+(?:an?|1)|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s*[?.!]*$/i, '')
     .trim();
 
-  if (isExplorerApp || targetQuery) {
-    try {
-      const remembered = resolveTargetInfo(appId || displayName || targetQuery);
-      if (remembered && remembered.kind !== 'active') {
-        conversationState.lastTarget = remembered;
-      }
-    } catch {}
-  }
-
   console.log(`[Electron] Starting destination-based task for "${targetQuery}" query="${effectiveQuery}" actionType="${effectiveActionType}" in ${executionMode} mode (kind: ${targetKind || 'auto'})`);
 
   const primaryDisplay = screen.getPrimaryDisplay();
@@ -870,6 +865,15 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
   ));
   const targetLabel = displayName || appId || targetQuery;
   const normalizedCandidate = (appId || displayName || targetQuery || '').trim().toLowerCase();
+
+  if (isExplorerApp || isAppTarget || targetQuery) {
+    try {
+      const remembered = resolveTargetInfo(appId || displayName || targetQuery);
+      if (remembered && remembered.kind !== 'active') {
+        conversationState.lastTarget = remembered;
+      }
+    } catch {}
+  }
 
   // ── Web Application Direct Routing (e.g. YouTube, Netflix, ChatGPT) ───────────
   const webAppEntry = !isExplicitFileSearch && APP_REGISTRY && APP_REGISTRY.find(
@@ -1617,15 +1621,20 @@ ipcMain.handle('companion:trigger-voice-typing', async () => {
   const { exec } = require('child_process');
   const psFile = path.join(__dirname, 'triggerVoiceTyping.ps1');
   return new Promise((resolve) => {
-    exec(`powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${psFile}"`, (err, stdout) => {
-      if (err) {
-        console.warn('[Electron] Trigger voice typing error:', err);
-        resolve(false);
-      } else {
-        console.log('[Electron] Triggered Windows Voice Typing (Win+H):', (stdout || '').trim());
-        resolve(true);
-      }
-    });
+    try {
+      const child = exec(`"${PS_EXE_PATH}" -NoProfile -ExecutionPolicy Bypass -File "${psFile}"`, { windowsHide: true }, (err, stdout) => {
+        if (err) {
+          console.warn('[Electron] Trigger voice typing error:', err);
+          resolve(false);
+        } else {
+          console.log('[Electron] Triggered Windows Voice Typing (Win+H):', (stdout || '').trim());
+          resolve(true);
+        }
+      });
+      child.on('error', () => resolve(false));
+    } catch {
+      resolve(false);
+    }
   });
 });
 

@@ -7,11 +7,17 @@
  * optional Python FastAPI backend (port 8000) is offline or unavailable.
  */
 
+const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFile } = require('child_process');
+const crypto = require('crypto');
+const { execFile, exec } = require('child_process');
 const { APP_REGISTRY, launchApp } = require('./appLauncher.cjs');
 const { tryBuiltInOsAndCmdTask, planWithJarvisLLM } = require('./jarvisBrain.cjs');
+
+const PS_EXE_PATH = process.platform === 'win32'
+  ? `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  : 'powershell.exe';
 
 const WIN32_HELPER_PS1 = path.join(__dirname, 'win32Helper.ps1');
 
@@ -42,6 +48,8 @@ const TYPO_VERBS = {
   tyep: 'type',
   typr: 'type',
   tye: 'type',
+  typ: 'type',
+  tyo: 'type',
   wirte: 'write',
   wriet: 'write',
   wtire: 'write',
@@ -66,6 +74,7 @@ const TYPO_VERBS = {
   coopy: 'copy',
   clsoe: 'close',
   colse: 'close',
+  clse: 'close',
   vist: 'visit',
   vsit: 'visit',
 };
@@ -163,24 +172,90 @@ function toBase64Utf8(str) {
 }
 
 /**
- * Runs a PowerShell script with `-STA -EncodedCommand` (UTF-16LE Base64) so
- * System.Windows.Forms.Clipboard and nested quotes behave reliably.
+ * Runs a PowerShell script via a temporary UTF-8 (BOM) `.ps1` file with `-STA -File`
+ * so script length never hits the 32KB CreateProcessW limit (`ENAMETOOLONG`), avoids
+ * `-WindowStyle Hidden -EncodedCommand` EPERM spawn issues, and catches spawn errors cleanly.
  */
-function runPowerShellEncodedSta(scriptText, timeoutMs = 8000) {
+function runPowerShellEncodedSta(scriptText, timeoutMs = 10000) {
   return new Promise((resolve) => {
-    const encoded = Buffer.from(String(scriptText), 'utf16le').toString('base64');
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
-      { windowsHide: true, timeout: timeoutMs },
-      (err, stdout, stderr) => {
-        if (err) {
-          resolve({ ok: false, stdout: (stdout || '').trim(), stderr: (stderr || err.message || '').trim() });
+    const token = crypto.randomBytes(6).toString('hex');
+    const tmpFile = path.join(os.tmpdir(), `omni_ps_${process.pid}_${token}.ps1`);
+    let settled = false;
+
+    const cleanup = () => {
+      try {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      } catch {}
+    };
+
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    try {
+      fs.writeFileSync(tmpFile, '\uFEFF' + String(scriptText || ''), 'utf8');
+    } catch (writeErr) {
+      done({ ok: false, stdout: '', stderr: writeErr && writeErr.message ? writeErr.message : 'Failed to write temp ps1' });
+      return;
+    }
+
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', tmpFile];
+
+    const runViaExecFallback = () => {
+      try {
+        const child = exec(
+          `"${PS_EXE_PATH}" -NoProfile -ExecutionPolicy Bypass -STA -File "${tmpFile}"`,
+          { windowsHide: true, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+          (err, stdout, stderr) => {
+            if (err) {
+              done({ ok: false, stdout: (stdout || '').trim(), stderr: (stderr || err.message || '').trim() });
+              return;
+            }
+            done({ ok: true, stdout: (stdout || '').trim(), stderr: (stderr || '').trim() });
+          }
+        );
+        child.on('error', (err) => {
+          done({ ok: false, stdout: '', stderr: (err && err.message) || 'PowerShell exec error' });
+        });
+      } catch (execErr) {
+        done({ ok: false, stdout: '', stderr: (execErr && execErr.message) || 'PowerShell exec threw' });
+      }
+    };
+
+    try {
+      const child = execFile(
+        PS_EXE_PATH,
+        args,
+        { windowsHide: true, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+        (err, stdout, stderr) => {
+          if (err && (err.code === 'EPERM' || err.code === 'ENOENT')) {
+            runViaExecFallback();
+            return;
+          }
+          if (err) {
+            done({ ok: false, stdout: (stdout || '').trim(), stderr: (stderr || err.message || '').trim() });
+            return;
+          }
+          done({ ok: true, stdout: (stdout || '').trim(), stderr: (stderr || '').trim() });
+        }
+      );
+      child.on('error', (err) => {
+        if (err && (err.code === 'EPERM' || err.code === 'ENOENT')) {
+          runViaExecFallback();
           return;
         }
-        resolve({ ok: true, stdout: (stdout || '').trim(), stderr: (stderr || '').trim() });
+        done({ ok: false, stdout: '', stderr: (err && err.message) || 'PowerShell execFile error' });
+      });
+    } catch (spawnErr) {
+      if (spawnErr && (spawnErr.code === 'EPERM' || spawnErr.code === 'ENOENT')) {
+        runViaExecFallback();
+        return;
       }
-    );
+      done({ ok: false, stdout: '', stderr: (spawnErr && spawnErr.message) || 'PowerShell spawn threw' });
+    }
   });
 }
 
@@ -466,18 +541,18 @@ Start-Sleep -Milliseconds 180`
 }
 ${
   pasteExistingClipboard
-    ? `Start-Sleep -Milliseconds 90\n[VertexWin32]::SendCtrlKey(0x56)`
+    ? `$typed = $true\nStart-Sleep -Milliseconds 90\n[VertexWin32]::SendCtrlKey(0x56)`
     : `$bytes = [System.Convert]::FromBase64String('${textB64}')\n$txt = [System.Text.Encoding]::UTF8.GetString($bytes)\n$typed = $false\n${
         useDirectUnicode
-          ? `if ($txt.Length -gt 0) { $typed = [VertexWin32]::TypeUnicodeText($txt, 10) }\nif (-not $typed -and $txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56) }`
-          : `if ($txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56) }`
+          ? `if ($txt.Length -gt 0) { $typed = [VertexWin32]::TypeUnicodeText($txt, 10) }\nif (-not $typed -and $txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56); $typed = $true }`
+          : `if ($txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56); $typed = $true }`
       }`
 }
 ${pressEnter ? 'Start-Sleep -Milliseconds 280\n[VertexWin32]::PressEnter()' : ''}
 ${
   isNotepadTarget
-    ? `Start-Sleep -Milliseconds 180
-if ($h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
+    ? `Start-Sleep -Milliseconds 160
+if (-not $typed -and $h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
   [void][VertexWin32]::FocusHwnd($h)
   Start-Sleep -Milliseconds 160
   if (-not '${pasteExistingClipboard ? '1' : ''}' -and $txt.Length -gt 0) {
@@ -485,9 +560,10 @@ if ($h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
   }
   Start-Sleep -Milliseconds 90
   [VertexWin32]::SendCtrlKey(0x56)
-  Start-Sleep -Milliseconds 180
+  $typed = $true
+  Start-Sleep -Milliseconds 160
 }
-if ($h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
+if (-not $typed -and $h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
   Write-Output 'NOT_TYPED'
   exit 0
 }`

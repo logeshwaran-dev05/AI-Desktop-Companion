@@ -1,10 +1,10 @@
 {
-  "version": "1.0.29",
+  "version": "1.0.30",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-12-16",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Added interactive multi-turn conversation memory ('it'/'that' pronoun & follow-up target resolution), clickable contextual quick-reply chips inside the existing floating chatbox, and persistent chatbox visibility for conversational/telemetry answers."
+  "releaseNotes": "Fixed startDesktopTask ReferenceError on isExplorerApp, eliminated PowerShell ENAMETOOLONG/EPERM spawn failures via temp-file STA runner, prevented double-typing on Windows 11 Notepad, and surfaced local automation errors accurately instead of masking them with Python port-8000 errors."
 }
