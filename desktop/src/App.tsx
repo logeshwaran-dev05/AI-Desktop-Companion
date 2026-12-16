@@ -824,18 +824,25 @@ export default function App() {
 
     const isMultiClause =
       !specificChoice &&
-      (/\b(?:and)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|minimize|maximize|mute|unmute|press|hit|screenshot|copy|get\s+(?:the\s+)?info(?:rmation)?|notepad|calc(?:ulator)?|chrome|edge|paint|code|vscode|youtube|spotify|whatsapp|gmail|mail)\b|[;&]|(?:\bthen\b|\bafter\s+that\b|\bnext\b)|,\s*(?:open|launch|start|play|search|type|write|close|minimize|maximize|calc(?:ulator)?|notepad|chrome|paint|youtube|spotify|whatsapp|gmail)/i.test(
+      (/\b(?:and)\s+(?:open|launch|start|play|search|type|write|enter|ask|click|paste|go\s+to|visit|close|minimize|maximize|mute|unmute|press|hit|screenshot|check|lock|copy|get\s+(?:the\s+)?info(?:rmation)?|notepad|calc(?:ulator)?|chrome|edge|paint|code|vscode|youtube|spotify|whatsapp|gmail|mail|settings|task\s+manager)\b|[;&]|(?:\bthen\b|\bafter\s+that\b|\bnext\b)|,\s*(?:open|launch|start|play|search|type|write|close|minimize|maximize|calc(?:ulator)?|notepad|chrome|paint|youtube|spotify|whatsapp|gmail)/i.test(
         typoPreCheck
       ))
 
+    const isJarvisQuery =
+      !specificChoice &&
+      /^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows))[?.!]*$/i.test(
+        typoPreCheck
+      )
+
     const shouldRunLocalFallback =
       !specificChoice &&
-      (isMultiClause || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail)\b/i.test(typoPreCheck))
+      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen)\b/i.test(typoPreCheck))
 
     const isHumanActivityCmd =
       !specificChoice &&
       (isMultiClause ||
-        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|close|minimize|maximize|mute|unmute|volume|screenshot|pause|next\s+track|previous\s+track|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+        isJarvisQuery ||
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|close|minimize|maximize|mute|unmute|volume|screenshot|pause|next\s+track|previous\s+track|lock|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
           typoPreCheck
         ))
 
@@ -1091,8 +1098,10 @@ export default function App() {
         : null
       if (backendReply) {
         setMessages((prev) => [...prev, { id: Date.now() + 1, author: 'Companion', text: backendReply, time: timeStr }])
+        ttsService.speak(backendReply, 'success')
+      } else {
+        ttsService.speakSuccess(taskResult.displayName)
       }
-      ttsService.speakSuccess(taskResult.displayName)
       setTasks((prev) => [...prev, { id: Date.now() + 2, title: rawText, status: 'Completed', time: timeStr, launchResult: result }])
 
       returnHomeTimerRef.current = setTimeout(() => {

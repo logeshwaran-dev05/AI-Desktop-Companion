@@ -81,6 +81,22 @@ const APP_REGISTRY = [
     processNames: ['Code.exe'],
     type: 'native',
   },
+  {
+    id: 'settings',
+    displayName: 'Windows Settings',
+    aliases: ['settings', 'windows settings', 'system settings', 'pc settings'],
+    launchCommand: 'cmd.exe /c start ms-settings:',
+    processNames: ['SystemSettings.exe'],
+    type: 'native',
+  },
+  {
+    id: 'taskmanager',
+    displayName: 'Task Manager',
+    aliases: ['task manager', 'taskmgr', 'tasks monitor', 'processes'],
+    launchCommand: 'cmd.exe /c start "" taskmgr',
+    processNames: ['Taskmgr.exe'],
+    type: 'native',
+  },
 
   // ── Dual-Mode Apps (Native first, Web fallback) ──
   {

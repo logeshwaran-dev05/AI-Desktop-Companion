@@ -8,6 +8,7 @@
  */
 
 const path = require('path');
+const os = require('os');
 const { execFile } = require('child_process');
 const { APP_REGISTRY, launchApp } = require('./appLauncher.cjs');
 
@@ -747,7 +748,7 @@ Write-Output 'HOTKEY_OK'
  */
 function splitCompoundClauses(normalizedText) {
   const splitRegex =
-    /\s*(?:;|&&|\bthen\b|\bafter\s+that\b|\band\s+also\b|\bnext\b|,(?=\s*(?:and\s+)?(?:open|launch|start|run|play|stream|watch|scroll|search|find|ask|tell|prompt|type|write|enter|copy|paste|visit|go\s+to|navigate|close|minimize|maximize|mute|unmute|press|hit|take\s+(?:a\s+)?screenshot|screenshot|volume|pause|resume|next\s+(?:song|track|video)|message|send)\b)|\band\s+(?=(?:open|launch|start|run|play|stream|watch|scroll|search|find|look\s+up|ask|tell|prompt|go\s+to|visit|navigate|copy|close|minimize|maximize|mute|unmute|press|hit|take\s+(?:a\s+)?screenshot|screenshot|volume|pause|resume|next\s+(?:song|track|video)|message|send|notepad|calculator|chrome|edge|paint|vscode|youtube|spotify|whatsapp|gmail|mail)\b))/i;
+    /\s*(?:;|&&|\bthen\b|\bafter\s+that\b|\band\s+also\b|\bnext\b|,(?=\s*(?:and\s+)?(?:open|launch|start|run|play|stream|watch|scroll|search|find|ask|tell|prompt|type|write|enter|copy|paste|visit|go\s+to|navigate|close|minimize|maximize|mute|unmute|press|hit|take\s+(?:a\s+)?screenshot|screenshot|volume|pause|resume|next\s+(?:song|track|video)|check|lock|message|send)\b)|\band\s+(?=(?:open|launch|start|run|play|stream|watch|scroll|search|find|look\s+up|ask|tell|prompt|go\s+to|visit|navigate|copy|close|minimize|maximize|mute|unmute|press|hit|take\s+(?:a\s+)?screenshot|screenshot|volume|pause|resume|next\s+(?:song|track|video)|check|lock|message|send|notepad|calculator|chrome|edge|paint|vscode|youtube|spotify|whatsapp|gmail|mail|settings|task\s+manager)\b))/i;
 
   let rawParts = normalizedText
     .split(splitRegex)
@@ -826,8 +827,115 @@ function isParallelLaunchClause(clause) {
     /^(?:https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(t);
 }
 
+async function tryJarvisSystemOrChatClause(rawText) {
+  const low = String(rawText || '').trim().replace(/[?!.]+$/g, '').toLowerCase();
+  if (!low) return null;
+
+  // 1. Identity & greetings
+  if (/^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening))$/.test(low)) {
+    const hr = new Date().getHours();
+    const part = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+    return {
+      success: true,
+      displayName: 'JM Vertex Companion',
+      message: `${part}! Systems are online and ready. Tell me any app, multi-task workflow, or system check you need.`,
+    };
+  }
+  if (/^(?:who\s+are\s+you|introduce\s+yourself|what\s+is\s+your\s+name)$/.test(low)) {
+    return {
+      success: true,
+      displayName: 'JM Vertex Companion',
+      message: 'I am your JM Vertex AI Desktop Companion—your local Windows automation assistant for apps, multitasking, GPT-to-Gmail workflows, media timers, and live system telemetry.',
+    };
+  }
+  if (/^(?:what\s+can\s+you\s+do|help|commands|capabilities)$/.test(low)) {
+    return {
+      success: true,
+      displayName: 'Capabilities',
+      message: 'Try multi-tasks like "open notepad and type hi and open calculator", "type in gpt write a leave mail and get info and paste in mail", "play yt shorts for 10 min", "copy from gpt and paste at docs.google.com", or "check system status / battery".',
+    };
+  }
+
+  // 2. Time & date
+  if (/^(?:what(?:'s|\s+is)\s+(?:the\s+)?)?(?:current\s+)?time(?:\s+now|\s+is\s+it)?$|^what\s+time\s+is\s+it$/.test(low)) {
+    const now = new Date();
+    const tStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return { success: true, displayName: 'Local Time', message: `It is currently ${tStr}.` };
+  }
+  if (/^(?:what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?)?(?:date|day)(?:\s+today|\s+is\s+it)?$|^today'?s\s+date$/.test(low)) {
+    const now = new Date();
+    const dStr = now.toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    return { success: true, displayName: 'Current Date', message: `Today is ${dStr}.` };
+  }
+
+  // 3. Quick system lock
+  if (/^(?:lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows))$/.test(low)) {
+    await runPowerShellEncodedSta('rundll32.exe user32.dll,LockWorkStation', 3000);
+    return { success: true, displayName: 'Lock Screen', message: 'Locked the Windows workstation.' };
+  }
+
+  // 4. Live Windows telemetry (Battery, RAM, CPU, Disk, IP, System Status)
+  if (/^(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status)$/.test(low)) {
+    const res = await runPowerShellEncodedSta(
+      '$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1; if ($b) { "$($b.EstimatedChargeRemaining)|$($b.BatteryStatus)" } else { "AC" }',
+      4500
+    );
+    const raw = (res.stdout || '').trim();
+    if (!raw || raw === 'AC') {
+      return { success: true, displayName: 'Battery Status', message: 'Running on AC power (no battery sensor reported).' };
+    }
+    const [pct, stateCode] = raw.split('|');
+    const charging = ['2', '6', '7', '8', '9'].includes(String(stateCode || '').trim()) ? 'Charging' : 'On battery';
+    return { success: true, displayName: 'Battery Status', message: `Battery is at ${pct}% (${charging}).` };
+  }
+
+  if (/^(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:ip(?:\s+address)?|network(?:\s+status)?)$/.test(low)) {
+    const ifaces = os.networkInterfaces();
+    const addrs = [];
+    for (const [name, list] of Object.entries(ifaces)) {
+      for (const item of list || []) {
+        if (item.family === 'IPv4' && !item.internal) {
+          addrs.push(`${name}: ${item.address}`);
+        }
+      }
+    }
+    return {
+      success: true,
+      displayName: 'Network IP',
+      message: addrs.length ? `Active IPv4: ${addrs.join(' | ')}` : 'No active external IPv4 connection detected.',
+    };
+  }
+
+  if (/^(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage)$/.test(low)) {
+    const totalGb = (os.totalmem() / (1024 ** 3)).toFixed(1);
+    const freeGb = (os.freemem() / (1024 ** 3)).toFixed(1);
+    const usedGb = (Number(totalGb) - Number(freeGb)).toFixed(1);
+    const cores = os.cpus().length;
+    const upHrs = (os.uptime() / 3600).toFixed(1);
+    const sysRes = await runPowerShellEncodedSta(
+      '$d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID=\'C:\'" -ErrorAction SilentlyContinue; $cpu = (Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Measure-Object -Property LoadPercentage -Average).Average; $b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1; "$cpu|$([math]::Round($d.FreeSpace/1GB,1))|$([math]::Round($d.Size/1GB,1))|$($b.EstimatedChargeRemaining)"',
+      5000
+    );
+    const [cpuLoad, cFree, cTotal, bat] = (sysRes.stdout || '').trim().split('|');
+    const parts = [
+      `RAM: ${usedGb}/${totalGb} GB used (${freeGb} GB free)`,
+      cpuLoad ? `CPU: ${cpuLoad}% across ${cores} logical cores` : `CPU: ${cores} logical cores`,
+    ];
+    if (cFree && cTotal) parts.push(`C: Drive: ${cFree}/${cTotal} GB free`);
+    if (bat) parts.push(`Battery: ${bat}%`);
+    parts.push(`Uptime: ${upHrs}h`);
+    return { success: true, displayName: 'System Diagnostics', message: parts.join(' • ') };
+  }
+
+  return null;
+}
+
 async function executeSingleClause(clause) {
   const text = clause.trim();
+
+  // 0. Instant JARVIS conversational & live Windows telemetry queries
+  const jarvisRes = await tryJarvisSystemOrChatClause(text);
+  if (jarvisRes) return jarvisRes;
 
   // 1. AI prompt -> get response -> paste into mail / app / website
   const aiWorkflow = parseAiWorkflowCommand(text);
