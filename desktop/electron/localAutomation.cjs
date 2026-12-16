@@ -7,8 +7,11 @@
  * optional Python FastAPI backend (port 8000) is offline or unavailable.
  */
 
+const path = require('path');
 const { execFile } = require('child_process');
 const { APP_REGISTRY, launchApp } = require('./appLauncher.cjs');
+
+const WIN32_HELPER_PS1 = path.join(__dirname, 'win32Helper.ps1');
 
 const TYPO_CONNECTORS = {
   adn: 'and',
@@ -313,287 +316,10 @@ function resolveTargetInfo(rawTarget) {
 }
 
 /**
- * Win32 C# helper embedded into STA PowerShell so window enumeration, class matching
- * (e.g. `Notepad` class), thread focus attach, and SendInput Ctrl+V/Ctrl+C/Enter
- * execute cleanly without external Python or native addons.
+ * Loads the external Win32 C# helper module (`win32Helper.ps1`) cleanly so
+ * `-EncodedCommand` arguments stay short and never hit Windows' 32KB command-line limit.
  */
-const WIN32_CSHARP_TYPE = `
-Add-Type -TypeDefinition @"
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public class VertexWin32 {
-    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct RECT {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct POINT {
-        public int X;
-        public int Y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MOUSEINPUT {
-        public int dx;
-        public int dy;
-        public uint mouseData;
-        public uint dwFlags;
-        public uint time;
-        public IntPtr dwExtraInfo;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct KEYBDINPUT {
-        public ushort wVk;
-        public ushort wScan;
-        public uint dwFlags;
-        public uint time;
-        public IntPtr dwExtraInfo;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct HARDWAREINPUT {
-        public uint uMsg;
-        public ushort wParamL;
-        public ushort wParamH;
-    }
-
-    [StructLayout(LayoutKind.Explicit)]
-    public struct INPUTUNION {
-        [FieldOffset(0)] public MOUSEINPUT mi;
-        [FieldOffset(0)] public KEYBDINPUT ki;
-        [FieldOffset(0)] public HARDWAREINPUT hi;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct INPUT {
-        public uint type;
-        public INPUTUNION u;
-    }
-
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc enumProc, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT Point);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-    [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-
-    public const uint INPUT_KEYBOARD = 1;
-    public const uint KEYEVENTF_KEYUP = 0x0002;
-    public const uint KEYEVENTF_UNICODE = 0x0004;
-    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
-    public const uint MOUSEEVENTF_LEFTUP = 0x0004;
-    public const uint SWP_NOSIZE = 0x0001;
-    public const uint SWP_SHOWWINDOW = 0x0040;
-    public const uint WM_GETTEXTLENGTH = 0x000E;
-    public const int SW_RESTORE = 9;
-    public const int SW_SHOW = 5;
-
-    public static IntPtr FindEditorChild(IntPtr parent) {
-        if (parent == IntPtr.Zero) return IntPtr.Zero;
-        IntPtr editor = IntPtr.Zero;
-        EnumChildWindows(parent, (child, lParam) => {
-            if (!IsWindowVisible(child)) return true;
-            StringBuilder sb = new StringBuilder(128);
-            GetClassName(child, sb, 128);
-            string cls = sb.ToString();
-            if (cls.Equals("RichEditD2DPT", StringComparison.OrdinalIgnoreCase) ||
-                cls.Equals("Edit", StringComparison.OrdinalIgnoreCase)) {
-                editor = child;
-                return false;
-            }
-            return true;
-        }, IntPtr.Zero);
-        return editor;
-    }
-
-    public static IntPtr FindWindowByHints(string[] hints) {
-        IntPtr found = IntPtr.Zero;
-        bool wantsNotepad = false;
-        foreach (string h in hints) {
-            if (!string.IsNullOrWhiteSpace(h) && h.Trim().Equals("notepad", StringComparison.OrdinalIgnoreCase)) {
-                wantsNotepad = true;
-                break;
-            }
-        }
-
-        // Pass 1: Prefer native Notepad window whose editor child (RichEditD2DPT/Edit) is mounted
-        if (wantsNotepad) {
-            EnumWindows((hWnd, lParam) => {
-                if (!IsWindowVisible(hWnd)) return true;
-                StringBuilder sbClass = new StringBuilder(128);
-                GetClassName(hWnd, sbClass, 128);
-                if (sbClass.ToString().Equals("Notepad", StringComparison.OrdinalIgnoreCase)) {
-                    if (FindEditorChild(hWnd) != IntPtr.Zero) {
-                        found = hWnd;
-                        return false;
-                    }
-                }
-                return true;
-            }, IntPtr.Zero);
-            return found;
-        }
-
-        // Pass 2: Title substring match (skipping JM Vertex / OmniCompanion windows)
-        EnumWindows((hWnd, lParam) => {
-            if (!IsWindowVisible(hWnd)) return true;
-            StringBuilder sbTitle = new StringBuilder(512);
-            GetWindowText(hWnd, sbTitle, 512);
-            string title = sbTitle.ToString();
-            if (string.IsNullOrWhiteSpace(title)) return true;
-            string tLow = title.ToLowerInvariant();
-            if (tLow.Contains("omnicompanion") || tLow.Contains("jm vertex")) return true;
-
-            foreach (string h in hints) {
-                if (string.IsNullOrWhiteSpace(h)) continue;
-                string hl = h.Trim().ToLowerInvariant();
-                if (tLow.Contains(hl)) {
-                    found = hWnd;
-                    return false;
-                }
-            }
-            return true;
-        }, IntPtr.Zero);
-        return found;
-    }
-
-    public static bool FocusHwnd(IntPtr hWnd) {
-        if (hWnd == IntPtr.Zero) return false;
-        if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
-        else ShowWindow(hWnd, SW_SHOW);
-
-        IntPtr fg = GetForegroundWindow();
-        uint pidFg;
-        uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pidFg) : 0;
-        uint pidTgt;
-        uint tgtThread = GetWindowThreadProcessId(hWnd, out pidTgt);
-        uint curThread = GetCurrentThreadId();
-
-        bool attachedFg = false;
-        bool attachedTgt = false;
-        try {
-            if (fgThread != 0 && fgThread != curThread) attachedFg = AttachThreadInput(curThread, fgThread, true);
-            if (tgtThread != 0 && tgtThread != curThread) attachedTgt = AttachThreadInput(curThread, tgtThread, true);
-            BringWindowToTop(hWnd);
-            SetForegroundWindow(hWnd);
-            SwitchToThisWindow(hWnd, true);
-        } finally {
-            if (attachedTgt) AttachThreadInput(curThread, tgtThread, false);
-            if (attachedFg) AttachThreadInput(curThread, fgThread, false);
-        }
-
-        // If editor child exists (e.g. Notepad RichEditD2DPT), ensure window is un-occluded & click editor
-        IntPtr editor = FindEditorChild(hWnd);
-        if (editor != IntPtr.Zero) {
-            RECT r;
-            if (GetWindowRect(editor, out r) && (r.Right - r.Left) > 40 && (r.Bottom - r.Top) > 40) {
-                int cx = r.Left + Math.Min(100, (r.Right - r.Left) / 3);
-                int cy = r.Top + Math.Min(80, (r.Bottom - r.Top) / 3);
-                POINT pt = new POINT { X = cx, Y = cy };
-                IntPtr hit = WindowFromPoint(pt);
-                uint hitPid;
-                GetWindowThreadProcessId(hit, out hitPid);
-                if (hitPid != pidTgt) {
-                    SetWindowPos(hWnd, IntPtr.Zero, 60, 60, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
-                    System.Threading.Thread.Sleep(80);
-                    GetWindowRect(editor, out r);
-                    cx = r.Left + Math.Min(100, (r.Right - r.Left) / 3);
-                    cy = r.Top + Math.Min(80, (r.Bottom - r.Top) / 3);
-                }
-                SetCursorPos(cx, cy);
-                System.Threading.Thread.Sleep(30);
-                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-                System.Threading.Thread.Sleep(20);
-                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-                System.Threading.Thread.Sleep(50);
-            }
-        }
-        return GetForegroundWindow() == hWnd;
-    }
-
-    public static void SendCtrlKey(byte vk) {
-        keybd_event(0x11, 0, 0, UIntPtr.Zero);
-        System.Threading.Thread.Sleep(25);
-        keybd_event(vk, 0, 0, UIntPtr.Zero);
-        System.Threading.Thread.Sleep(25);
-        keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-        System.Threading.Thread.Sleep(25);
-        keybd_event(0x11, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-    }
-
-    public static void PressEnter() {
-        keybd_event(0x0D, 0, 0, UIntPtr.Zero);
-        System.Threading.Thread.Sleep(25);
-        keybd_event(0x0D, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-    }
-
-    public static bool TypeUnicodeText(string text, int delayMs) {
-        if (string.IsNullOrEmpty(text)) return false;
-        int cbSize = Marshal.SizeOf(typeof(INPUT));
-        foreach (char ch in text) {
-            if (ch == '\r') continue;
-            if (ch == '\n') {
-                PressEnter();
-                if (delayMs > 0) System.Threading.Thread.Sleep(delayMs);
-                continue;
-            }
-            INPUT[] inputs = new INPUT[2];
-            inputs[0].type = INPUT_KEYBOARD;
-            inputs[0].u.ki.wVk = 0;
-            inputs[0].u.ki.wScan = (ushort)ch;
-            inputs[0].u.ki.dwFlags = KEYEVENTF_UNICODE;
-            inputs[1].type = INPUT_KEYBOARD;
-            inputs[1].u.ki.wVk = 0;
-            inputs[1].u.ki.wScan = (ushort)ch;
-            inputs[1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-            uint sent = SendInput(2, inputs, cbSize);
-            if (sent == 0) return false;
-            if (delayMs > 0) System.Threading.Thread.Sleep(delayMs);
-        }
-        return true;
-    }
-
-    public static bool VerifyEditorHasText(IntPtr hWnd) {
-        if (hWnd == IntPtr.Zero) return false;
-        StringBuilder sbTitle = new StringBuilder(512);
-        GetWindowText(hWnd, sbTitle, 512);
-        string title = sbTitle.ToString().Trim();
-        if (title.StartsWith("*")) return true;
-        IntPtr editor = FindEditorChild(hWnd);
-        if (editor != IntPtr.Zero) {
-            int len = (int)SendMessage(editor, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero);
-            if (len > 0) return true;
-        }
-        return false;
-    }
-}
-"@
-`;
+const WIN32_CSHARP_TYPE = `. '${WIN32_HELPER_PS1.replace(/'/g, "''")}'`;
 
 async function focusWindowByHints(hints, maxAttempts = 12, intervalMs = 250) {
   const hintArrayPs = hints
@@ -943,49 +669,161 @@ function resolveSampleOrLiteralText(rawContent) {
   return trimmed;
 }
 
+const DURATION_WORD_NUMS = {
+  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5,
+  six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11,
+  twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, twenty: 20,
+  thirty: 30, forty: 40, fifty: 50, sixty: 60,
+};
+
+function parseDurationAndStrip(clauseText) {
+  let cleaned = String(clauseText || '').trim();
+  const halfHr = cleaned.match(/\s+for\s+half\s+(?:an\s+)?hours?\b/i);
+  if (halfHr) {
+    return {
+      durationSeconds: 1800,
+      cleaned: cleaned.replace(halfHr[0], '').trim(),
+    };
+  }
+  const m = cleaned.match(
+    /\s+(?:for|about)\s+(\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/i
+  );
+  if (!m) return { durationSeconds: 0, cleaned };
+  const rawNum = m[1].toLowerCase();
+  const num = /^\d+$/.test(rawNum) ? parseInt(rawNum, 10) : (DURATION_WORD_NUMS[rawNum] || 1);
+  const unit = m[2].toLowerCase();
+  let multiplier = 60;
+  if (unit.startsWith('s')) multiplier = 1;
+  else if (unit.startsWith('h')) multiplier = 3600;
+  return {
+    durationSeconds: num * multiplier,
+    cleaned: cleaned.replace(m[0], '').trim(),
+  };
+}
+
+const VK_MAP = {
+  ctrl: 0x11, control: 0x11,
+  alt: 0x12, menu: 0x12,
+  shift: 0x10,
+  win: 0x5B, windows: 0x5B,
+  enter: 0x0D, return: 0x0D,
+  tab: 0x09, esc: 0x1B, escape: 0x1B,
+  space: 0x20, backspace: 0x08, delete: 0x2E, del: 0x2E,
+  up: 0x26, down: 0x28, left: 0x25, right: 0x27,
+  home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22,
+  f1: 0x70, f2: 0x71, f3: 0x72, f4: 0x73, f5: 0x74, f11: 0x7A, f12: 0x7B,
+  prtsc: 0x2C, printscreen: 0x2C,
+  volume_mute: 0xAD, volume_down: 0xAE, volume_up: 0xAF,
+  media_next: 0xB0, media_prev: 0xB1, media_play_pause: 0xB3,
+};
+
+function resolveVkCode(token) {
+  const k = String(token || '').toLowerCase().trim();
+  if (VK_MAP[k]) return VK_MAP[k];
+  if (k.length === 1) {
+    const code = k.toUpperCase().charCodeAt(0);
+    if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return code;
+  }
+  return null;
+}
+
+async function sendWin32Hotkey(tokens) {
+  const codes = tokens.map(resolveVkCode).filter(Boolean);
+  if (!codes.length) return false;
+  const byteArr = codes.map((c) => `[byte]${c}`).join(',');
+  const script = `
+${WIN32_CSHARP_TYPE}
+[VertexWin32]::SendKeyCombo(@(${byteArr}))
+Write-Output 'HOTKEY_OK'
+`;
+  const res = await runPowerShellEncodedSta(script, 6000);
+  return res.ok && res.stdout.includes('HOTKEY_OK');
+}
+
 /**
- * Splits compound commands (";", "then", "and <verb>") unless the command is an
- * atomic paired flow ("open X and type Y", "copy from X and paste at Y", "ask AI ... and paste at Y").
+ * Splits compound multitasking commands cleanly into ordered clauses without
+ * breaking cohesive flows like "open notepad and type hi", "copy from gpt and paste at mail",
+ * or "type in gpt write leave mail and get info and paste in mail".
  */
 function splitCompoundClauses(normalizedText) {
-  // Check atomic flows first so we don't prematurely tear them apart
-  if (/^(?:please\s+)?(?:open|launch|start|run)\s+.+?\s+and\s+(?:type|write|enter)\s+.+$/i.test(normalizedText)) {
-    if (!parseAiWorkflowCommand(normalizedText)) {
-      return [normalizedText];
-    }
-  }
-  if (/^copy\s+(?:(?:from|of)\s+.+?\s+)?and\s+paste\s+(?:(?:it\s+)?(?:in|into|to|at|on)\s+.+)?$/i.test(normalizedText)) {
-    return [normalizedText];
-  }
-  if (parseAiWorkflowCommand(normalizedText)) {
-    return [normalizedText];
-  }
+  const splitRegex =
+    /\s*(?:;|&&|\bthen\b|\bafter\s+that\b|\band\s+also\b|\bnext\b|,(?=\s*(?:and\s+)?(?:open|launch|start|run|play|stream|watch|scroll|search|find|ask|tell|prompt|type|write|enter|copy|paste|visit|go\s+to|navigate|close|minimize|maximize|mute|unmute|press|hit|take\s+(?:a\s+)?screenshot|screenshot|volume|pause|resume|next\s+(?:song|track|video)|message|send)\b)|\band\s+(?=(?:open|launch|start|run|play|stream|watch|scroll|search|find|look\s+up|ask|tell|prompt|go\s+to|visit|navigate|copy|close|minimize|maximize|mute|unmute|press|hit|take\s+(?:a\s+)?screenshot|screenshot|volume|pause|resume|next\s+(?:song|track|video)|message|send|notepad|calculator|chrome|edge|paint|vscode|youtube|spotify|whatsapp|gmail|mail)\b))/i;
 
-  const rawParts = normalizedText
-    .split(
-      /\s*(?:;|&&|\bthen\b|\bafter\s+that\b|\bnext\b|,(?=\s*(?:open|launch|start|play|search|type|write|enter|ask|copy|paste|visit|go|close)\b)|\band\s+(?=(?:open|launch|start|run|play|search|find|ask|tell|prompt|go|visit|navigate|copy|paste|close|type|write|enter|notepad|calculator|chrome|edge|paint|vscode|youtube|spotify|whatsapp|gmail)\b))/i
-    )
-    .map((s) => s.trim())
+  let rawParts = normalizedText
+    .split(splitRegex)
+    .map((s) => s.replace(/^[,\s;]+|[,\s;]+$/g, '').trim())
     .filter(Boolean);
 
-  // Merge adjacent ["open notepad", "type hello"] into one atomic open+type clause
+  // Expand shorthand lists like "open notepad, calculator, and chrome" across all split parts
+  const expandedParts = [];
+  let activeListVerb = '';
+  for (const part of rawParts) {
+    const sh = part.match(/^(?:(?:please|can you|could you)\s+)?(open|launch|start|close)\s+(.+)$/i);
+    if (sh && !/\b(?:type|write|enter|ask|tell|prompt|play|search|paste|copy)\b/i.test(sh[2])) {
+      const verb = sh[1];
+      activeListVerb = verb;
+      const items = sh[2].split(/\s*(?:,|\band\b|&)\s*/i).map((x) => x.trim()).filter(Boolean);
+      if (items.length > 1) {
+        const validCount = items.filter((it) => {
+          const info = resolveTargetInfo(it);
+          return info.kind === 'app' || info.kind === 'web' || info.kind === 'url';
+        }).length;
+        if (validCount >= 2) {
+          expandedParts.push(...items.map((it) => `${verb} ${it}`));
+          continue;
+        }
+      }
+      expandedParts.push(part);
+      continue;
+    }
+    const bareInfo = resolveTargetInfo(part);
+    if (
+      activeListVerb &&
+      !/\s/.test(part) &&
+      (bareInfo.kind === 'app' || bareInfo.kind === 'web' || bareInfo.kind === 'url')
+    ) {
+      expandedParts.push(`${activeListVerb} ${part}`);
+    } else {
+      activeListVerb = '';
+      expandedParts.push(part);
+    }
+  }
+  rawParts = expandedParts;
+
+  // Re-combine genuine atomic pairs ("open notepad" + "type hi", "open gpt" + "ask/type ...")
   const merged = [];
   for (let i = 0; i < rawParts.length; i += 1) {
     const cur = rawParts[i];
     const nxt = rawParts[i + 1];
-    if (
-      nxt &&
-      /^(?:open|launch|start)\s+([a-z0-9_.\s-]+)$/i.test(cur) &&
-      /^(?:type|write|enter)\s+(.+)$/i.test(nxt) &&
-      !/\s+(?:in|into|inside|at)\s+/i.test(nxt)
-    ) {
-      merged.push(`${cur} and ${nxt}`);
-      i += 1;
-    } else {
-      merged.push(cur);
+    if (nxt) {
+      const openAi = cur.match(/^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|go\s+to|visit)\s+(?:the\s+)?(chatgpt|chat\s*gpt|gpt|gemini|google\s*gemini|claude)$/i);
+      const isAiAct = /^(?:ask|tell|prompt|type|write|enter)\b/i.test(nxt);
+      if (openAi && isAiAct) {
+        merged.push(`${cur} and ${nxt}`);
+        i += 1;
+        continue;
+      }
+      const openApp = cur.match(/^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run)\s+([a-z0-9_.\s-]+)$/i);
+      const isBareType = /^(?:type|write|enter)\s+(.+)$/i.test(nxt) && !/\s+(?:in|into|inside|at)\s+[a-z0-9_.-]+$/i.test(nxt);
+      if (openApp && isBareType) {
+        merged.push(`${cur} and ${nxt}`);
+        i += 1;
+        continue;
+      }
     }
+    merged.push(cur);
   }
   return merged;
+}
+
+function isParallelLaunchClause(clause) {
+  const t = clause.trim();
+  if (parseAiWorkflowCommand(t)) return false;
+  if (/^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run)\s+.+?\s+and\s+(?:type|write|enter)\s+/i.test(t)) return false;
+  if (/^(?:copy|paste|type|write|enter|press|hit|close|minimize|maximize|mute|unmute|volume|pause|resume|next|prev|screenshot|message)\b/i.test(t)) return false;
+  if (/\b(?:whatsapp)\b/i.test(t) && /\bsaying\b/i.test(t)) return false;
+  return /^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run|go\s+to|visit|navigate|play|stream|watch|scroll|search|send\s+(?:an?\s+)?e-?mail)/i.test(t) ||
+    /^(?:https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(t);
 }
 
 async function executeSingleClause(clause) {
@@ -1162,22 +1000,159 @@ async function executeSingleClause(clause) {
     };
   }
 
-  // 7. Generic open / launch / play / visit / fallback clause -> launchApp
-  const openClean = text
-    .replace(/^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run|go\s+to|visit|navigate\s+to)\s+/i, '')
-    .trim();
+  // 7. Close / Minimize / Maximize windows
+  const closeMatch = text.match(/^(?:(?:please|can you|could you)\s+)?close\s+(.+)$/i);
+  if (closeMatch) {
+    const tgt = resolveTargetInfo(closeMatch[1].trim());
+    if (tgt.kind === 'active' || ['window', 'tab', 'this', 'it'].includes(closeMatch[1].trim().toLowerCase())) {
+      const ok = await sendWin32Hotkey(['ctrl', 'w']);
+      return {
+        success: ok,
+        displayName: 'Close Active Window/Tab',
+        message: ok ? 'Closed active tab/window.' : 'Could not close active tab/window.',
+      };
+    }
+    const hintArrayPs = tgt.windowHints.filter(Boolean).map((h) => `'${escapePsSingle(h)}'`).join(',');
+    const res = await runPowerShellEncodedSta(
+      `${WIN32_CSHARP_TYPE}\n$h = [VertexWin32]::FindWindowByHints(@(${hintArrayPs}))\nif ($h -ne [IntPtr]::Zero -and [VertexWin32]::CloseHwnd($h)) { Write-Output 'CLOSED' }`,
+      5000
+    );
+    const closed = res.ok && res.stdout.includes('CLOSED');
+    return {
+      success: closed,
+      displayName: tgt.displayName,
+      message: closed ? `Closed ${tgt.displayName}.` : `${tgt.displayName} window was not open.`,
+    };
+  }
 
-  const playMatch = openClean.match(/^play\s+(.+?)(?:\s+on\s+(youtube|yt|spotify))?$/i);
-  if (playMatch) {
-    const svc = (playMatch[2] || 'youtube').toLowerCase() === 'spotify' ? 'spotify' : 'youtube';
-    const res = await launchApp(svc, { query: playMatch[1].trim() });
+  const winStateMatch = text.match(/^(?:(?:please|can you|could you)\s+)?(minimize|maximize)(?:\s+(?:the\s+)?(?:window|app|(.+)))?$/i);
+  if (winStateMatch) {
+    const isMax = winStateMatch[1].toLowerCase() === 'maximize';
+    const cmdShow = isMax ? 3 : 6;
+    const rawTgt = (winStateMatch[2] || '').trim();
+    const tgt = rawTgt ? resolveTargetInfo(rawTgt) : null;
+    const hintArrayPs = tgt ? tgt.windowHints.filter(Boolean).map((h) => `'${escapePsSingle(h)}'`).join(',') : '';
+    const script = hintArrayPs
+      ? `${WIN32_CSHARP_TYPE}\n$h = [VertexWin32]::FindWindowByHints(@(${hintArrayPs}))\nif ([VertexWin32]::SetWindowState($h, ${cmdShow})) { Write-Output 'OK' }`
+      : `${WIN32_CSHARP_TYPE}\nif ([VertexWin32]::SetWindowState([IntPtr]::Zero, ${cmdShow})) { Write-Output 'OK' }`;
+    const res = await runPowerShellEncodedSta(script, 5000);
+    const ok = res.ok && res.stdout.includes('OK');
+    return {
+      success: ok,
+      displayName: tgt ? tgt.displayName : 'Window Control',
+      message: ok ? `${isMax ? 'Maximized' : 'Minimized'} ${tgt ? tgt.displayName : 'active window'}.` : 'Could not update window state.',
+    };
+  }
+
+  // 8. System, media, screenshot, and keyboard hotkeys
+  if (/^(?:please\s+)?(?:take\s+(?:a\s+)?)?screenshot$/i.test(text)) {
+    const ok = await sendWin32Hotkey(['win', 'shift', 's']);
+    return { success: ok, displayName: 'Screenshot', message: 'Opened Windows Snipping Tool (Win+Shift+S).' };
+  }
+  if (/^(?:volume\s+up|increase\s+volume)$/i.test(text)) {
+    await sendWin32Hotkey(['volume_up']);
+    await sendWin32Hotkey(['volume_up']);
+    return { success: true, displayName: 'Volume Up', message: 'Increased system volume.' };
+  }
+  if (/^(?:volume\s+down|decrease\s+volume|lower\s+volume)$/i.test(text)) {
+    await sendWin32Hotkey(['volume_down']);
+    await sendWin32Hotkey(['volume_down']);
+    return { success: true, displayName: 'Volume Down', message: 'Decreased system volume.' };
+  }
+  if (/^(?:mute|unmute|mute\s+volume|unmute\s+volume)$/i.test(text)) {
+    await sendWin32Hotkey(['volume_mute']);
+    return { success: true, displayName: 'Volume Mute', message: 'Toggled audio mute.' };
+  }
+  if (/^(?:pause|resume|play\/pause|pause\s+(?:video|music|media)|resume\s+(?:video|music|media))$/i.test(text)) {
+    await sendWin32Hotkey(['media_play_pause']);
+    return { success: true, displayName: 'Media Play/Pause', message: 'Toggled media playback.' };
+  }
+  if (/^(?:next\s+(?:song|track|video)|skip\s+(?:song|track|video))$/i.test(text)) {
+    await sendWin32Hotkey(['media_next']);
+    return { success: true, displayName: 'Next Track', message: 'Skipped to next track.' };
+  }
+  const hotkeyMatch = text.match(/^(?:(?:please|can you|could you)\s+)?(?:press|hit)\s+([a-z0-9_+\-\s]+)$/i);
+  if (hotkeyMatch) {
+    const tokens = hotkeyMatch[1].split(/[+\s]+/).filter(Boolean);
+    const ok = await sendWin32Hotkey(tokens);
+    return {
+      success: ok,
+      displayName: `Hotkey ${tokens.join('+')}`,
+      message: ok ? `Pressed ${tokens.join('+')}.` : `Unsupported hotkey: ${hotkeyMatch[1]}.`,
+    };
+  }
+
+  // 9. Standalone Email Compose: "send email to hr@acme.com"
+  const emailMatch = text.match(/^(?:(?:please|can you|could you)\s+)?(?:send|write|compose|draft)\s+(?:an?\s+)?e-?mail(?:\s+to\s+(.+))?$/i);
+  if (emailMatch) {
+    const addrM = (emailMatch[1] || '').match(/[\w.+-]+@[\w-]+\.[\w.-]+/);
+    if (addrM) {
+      await openGmailComposeWithDraft({ to: addrM[0], subject: '', body: '' });
+      return { success: true, displayName: 'Gmail Compose', message: `Opened Gmail Compose addressed to ${addrM[0]}.` };
+    }
+    const gRes = await launchApp('gmail');
+    return { success: gRes.success, displayName: 'Gmail', message: 'Opened Gmail.' };
+  }
+
+  // 10. WhatsApp message: "message <person> on whatsapp saying <msg>"
+  const waMatch = text.match(/^(?:(?:please|can you|could you)\s+)?(?:message|text|send\s+(?:a\s+)?(?:whatsapp\s+)?message\s+to)\s+(.+?)\s+on\s+whatsapp(?:\s+(?:saying|that|:)\s+(.+))?$/i);
+  if (waMatch && waMatch[2]) {
+    const waInfo = resolveTargetInfo('whatsapp');
+    await ensureTargetFocused(waInfo);
+    await sleep(1600);
+    const typed = await pasteTextToTarget(waInfo, waMatch[2].trim(), { pressEnter: true });
+    return {
+      success: typed,
+      displayName: `WhatsApp → ${waMatch[1].trim()}`,
+      message: typed ? `Typed WhatsApp message for ${waMatch[1].trim()}.` : 'Opened WhatsApp, but could not verify typing.',
+    };
+  }
+
+  // 11. Timed playback + search across platforms + generic open/visit fallback
+  const { durationSeconds, cleaned: textWithoutDur } = parseDurationAndStrip(text);
+
+  const searchOnMatch = textWithoutDur.match(
+    /^(?:(?:please|can you|could you)\s+)?(?:search(?:\s+for)?|look\s+up|find)\s+(.+?)\s+(?:on|in)\s+([a-z0-9_.\s-]+)$/i
+  );
+  if (searchOnMatch) {
+    const query = searchOnMatch[1].trim();
+    const svcInfo = resolveTargetInfo(searchOnMatch[2].trim());
+    const res = await launchApp(svcInfo.kind === 'window' ? searchOnMatch[2].trim() : svcInfo.id, { query });
     return {
       success: res.success,
       displayName: res.displayName,
-      message: `Opened ${res.displayName}.`,
+      message: res.success ? `Searched "${query}" on ${res.displayName}.` : res.error,
       error: res.error,
     };
   }
+
+  const playMatch = textWithoutDur.match(
+    /^(?:(?:please|can you|could you)\s+)?(?:(?:open|launch|start)\s+and\s+)?(?:play|stream|listen\s+to|scroll|watch|browse)\s+(.+?)(?:\s+(?:on|in)\s+(youtube|yt|spotify))?$/i
+  );
+  if (playMatch) {
+    const rawQuery = playMatch[1].trim();
+    const svc = (playMatch[2] || 'youtube').toLowerCase() === 'spotify' ? 'spotify' : 'youtube';
+    const res = await launchApp(svc, { query: rawQuery });
+    const isShorts = /\b(?:shorts|reels)\b/i.test(rawQuery);
+    const durationWatch = durationSeconds > 0
+      ? {
+          targetHint: isShorts ? 'Shorts' : (svc === 'spotify' ? 'Spotify' : 'YouTube'),
+          durationSeconds,
+          autoScroll: isShorts,
+        }
+      : undefined;
+    return {
+      success: res.success,
+      displayName: res.displayName,
+      message: `Opened ${res.displayName}${durationSeconds > 0 ? ` (timer: ${durationSeconds}s)` : ''}.`,
+      durationWatch,
+      error: res.error,
+    };
+  }
+
+  const openClean = textWithoutDur
+    .replace(/^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run|go\s+to|visit|navigate\s+to)\s+/i, '')
+    .trim();
 
   const targetInfo = resolveTargetInfo(openClean);
   if (targetInfo.kind === 'url' && targetInfo.webUrl) {
@@ -1190,33 +1165,55 @@ async function executeSingleClause(clause) {
   }
 
   const launchRes = await launchApp(targetInfo.kind === 'window' ? openClean : targetInfo.id);
+  const durationWatch = durationSeconds > 0
+    ? { targetHint: launchRes.displayName || 'YouTube', durationSeconds, autoScroll: /shorts/i.test(openClean) }
+    : undefined;
   return {
     success: launchRes.success,
     displayName: launchRes.displayName,
-    message: launchRes.success ? `Opened ${launchRes.displayName}.` : launchRes.error,
+    message: launchRes.success
+      ? `Opened ${launchRes.displayName}${durationSeconds > 0 ? ` (timer: ${durationSeconds}s)` : ''}.`
+      : launchRes.error,
+    durationWatch,
     error: launchRes.error,
   };
 }
 
 /**
  * Main entry point invoked when Python port-8000 backend is offline or unavailable.
+ * Executes independent app/web launches concurrently in parallel while running
+ * window-focus/typing/clipboard GUI actions cleanly in sequential order.
  */
 async function executeLocalAutomation(rawText) {
   const normalized = normalizeCommandTypos(rawText);
   const clauses = splitCompoundClauses(normalized);
 
   const results = [];
-  for (let i = 0; i < clauses.length; i += 1) {
-    const r = await executeSingleClause(clauses[i]);
-    results.push(r);
-    if (!r.success && clauses.length === 1) break;
-    if (i < clauses.length - 1) await sleep(350);
+  let i = 0;
+  while (i < clauses.length) {
+    // Batch consecutive parallelizable launches/URLs together for fast multitasking
+    if (isParallelLaunchClause(clauses[i])) {
+      const parallelBatch = [];
+      while (i < clauses.length && isParallelLaunchClause(clauses[i])) {
+        parallelBatch.push(clauses[i]);
+        i += 1;
+      }
+      const batchRes = await Promise.all(parallelBatch.map((c) => executeSingleClause(c)));
+      results.push(...batchRes);
+    } else {
+      const r = await executeSingleClause(clauses[i]);
+      results.push(r);
+      i += 1;
+      if (!r.success && clauses.length === 1) break;
+      if (i < clauses.length) await sleep(300);
+    }
   }
 
   const allSucceeded = results.length > 0 && results.every((r) => r.success);
   const anySucceeded = results.some((r) => r.success);
   const combinedDisplay = results.map((r) => r.displayName).filter(Boolean).join(' + ') || rawText;
   const summaryMessages = results.map((r) => r.message || r.error).filter(Boolean);
+  const durationWatch = results.map((r) => r.durationWatch).find(Boolean);
 
   return {
     success: allSucceeded || anySucceeded,
@@ -1225,6 +1222,7 @@ async function executeLocalAutomation(rawText) {
     mode: 'real',
     normalizedCommand: normalized,
     explanation: summaryMessages.join(' ') || `Completed ${combinedDisplay}.`,
+    durationWatch,
     error: allSucceeded ? undefined : summaryMessages.join(' '),
   };
 }

@@ -1,10 +1,10 @@
 {
-  "version": "1.0.24",
+  "version": "1.0.25",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-12-16",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Fixed Windows 11 Store Notepad typing and focus: wait for RichEditD2DPT editor mount, eliminate black CMD launch flash, focus & click un-occluded Notepad canvas before typing via Win32 SendInput(KEYEVENTF_UNICODE), and verify text insertion with Ctrl+V fallback."
+  "releaseNotes": "Upgraded multitasking & full action coverage: dependency-safe parallel/sequential batching, fixed compound splitting around open+type/copy+paste/AI prompts, added search/close/minimize/maximize/hotkeys/screenshot/volume/media/WhatsApp/timed-watch actions, and expanded SemanticMatcher (18 intents) + JM Vertex action training dataset."
 }

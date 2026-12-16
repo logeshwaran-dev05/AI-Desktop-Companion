@@ -1641,7 +1641,7 @@ class TaskPlanner:
         Preserves intra-clause dependencies while leaving independent commands parallelizable (depends_on=[]).
         """
         split_pattern = re.compile(
-            r"\s*(?:;|(?:\s*,?\s*(?:then|after that|and also|next)\s+)|(?:\s+&\s+)|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:open|launch|start|run|play|stream|search|find|look up|ask|tell|prompt|go to|visit|navigate to|press|hit|loop download|batch download|download all|copy|message|send)\b))\s*",
+            r"\s*(?:;|(?:\s*,?\s*(?:then|after that|and also|next)\s+)|(?:\s+&\s+)|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:open|launch|start|run|play|stream|watch|scroll|search|find|look up|ask|tell|prompt|go to|visit|navigate to|press|hit|close|minimize|maximize|mute|unmute|screenshot|loop download|batch download|download all|copy|message|send)\b))\s*",
             re.IGNORECASE,
         )
         clauses = [c.strip(" ,;") for c in split_pattern.split(text) if c and c.strip(" ,;")]

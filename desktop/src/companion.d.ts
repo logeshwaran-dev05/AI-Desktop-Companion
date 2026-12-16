@@ -119,7 +119,7 @@ export interface CompanionAPI {
   onUpdateCompleted?: (callback: (res: UpdateApplyResult) => void) => () => void;
 
   startDurationWatch?: (data: { targetHint: string; durationSeconds: number; autoScroll?: boolean }) => Promise<boolean>;
-  executeLocalAutomation?: (rawCommand: string) => Promise<IpcLaunchResult & { explanation?: string; normalizedCommand?: string }>;
+  executeLocalAutomation?: (rawCommand: string) => Promise<IpcLaunchResult & { explanation?: string; normalizedCommand?: string; durationWatch?: { targetHint: string; durationSeconds: number; autoScroll?: boolean } }>;
   respondDurationAlert?: (decision: 'continue' | 'close', extendSeconds?: number) => Promise<{ success: boolean; action: string; durationSeconds?: number }>;
   onDurationAlert?: (callback: (info: DurationAlertInfo) => void) => () => void;
   onDurationResolved?: (callback: (info: DurationResolvedInfo) => void) => () => void;
