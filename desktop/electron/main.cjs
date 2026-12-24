@@ -6,7 +6,8 @@ const https = require('https');
 const { spawn, execSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { launchApp, APP_REGISTRY, waitForProcess } = require('./appLauncher.cjs');
-const { executeLocalAutomation } = require('./localAutomation.cjs');
+const { executeLocalAutomation, resolveTargetInfo, conversationState } = require('./localAutomation.cjs');
+const { getJarvisStatus, setJarvisConfig } = require('./jarvisBrain.cjs');
 const {
   resolveDestination,
   getStartButtonCoordinates,
@@ -565,11 +566,15 @@ let activeElectronScrollTimer = null;
 let activeElectronAlertGraceTimer = null;
 let activeDurationContext = null;
 
+const PS_EXE_PATH = process.platform === 'win32'
+  ? `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  : 'powershell.exe';
+
 function runPowerShellEncoded(scriptText, timeoutMs = 3500) {
   if (process.platform !== 'win32') return '';
   try {
     const encoded = Buffer.from(String(scriptText), 'utf16le').toString('base64');
-    return execSync(`powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`, {
+    return execSync(`"${PS_EXE_PATH}" -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`, {
       windowsHide: true,
       timeout: timeoutMs,
       encoding: 'utf8',
@@ -861,6 +866,15 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
   const targetLabel = displayName || appId || targetQuery;
   const normalizedCandidate = (appId || displayName || targetQuery || '').trim().toLowerCase();
 
+  if (isExplorerApp || isAppTarget || targetQuery) {
+    try {
+      const remembered = resolveTargetInfo(appId || displayName || targetQuery);
+      if (remembered && remembered.kind !== 'active') {
+        conversationState.lastTarget = remembered;
+      }
+    } catch {}
+  }
+
   // ── Web Application Direct Routing (e.g. YouTube, Netflix, ChatGPT) ───────────
   const webAppEntry = !isExplicitFileSearch && APP_REGISTRY && APP_REGISTRY.find(
     (a) => a.type === 'web' && (
@@ -978,38 +992,32 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
     };
   }
 
-  // If item was not found anywhere
+  // If item was not found anywhere on the PC
   if (targetInfo.status === 'not_found' || !targetInfo.found) {
-    // Check if it is a hybrid app in APP_REGISTRY with webUrl, searchUrl, or fallbackUrl (e.g. Spotify, WhatsApp)
-    const hybridEntry = !isExplicitFileSearch && APP_REGISTRY && APP_REGISTRY.find(
+    // First check native / hybrid / web entries in APP_REGISTRY before ever searching Google
+    const cleanTargetName = (displayName || targetQuery || '')
+      .replace(/^(?:please\s+)?(?:open|launch|start|run|show|access|find|goto)\s+(?:the\s+)?/i, '')
+      .trim()
+    const cleanCandLower = cleanTargetName.toLowerCase()
+    const registryEntry = !isExplicitFileSearch && APP_REGISTRY && APP_REGISTRY.find(
       (a) => (appId && a.id === appId.toLowerCase()) ||
              a.id === normalizedCandidate ||
-             (a.aliases && a.aliases.includes(normalizedCandidate)) ||
-             (new RegExp('\\b' + a.id + '\\b', 'i')).test(normalizedCandidate) ||
-             (a.aliases && a.aliases.some(alias => (new RegExp('\\b' + alias + '\\b', 'i')).test(normalizedCandidate)))
+             a.id === cleanCandLower ||
+             a.displayName.toLowerCase() === normalizedCandidate ||
+             a.displayName.toLowerCase() === cleanCandLower ||
+             (a.aliases && (a.aliases.includes(normalizedCandidate) || a.aliases.includes(cleanCandLower)))
     );
 
-    if (hybridEntry && (hybridEntry.searchUrl || hybridEntry.webUrl || hybridEntry.fallbackUrl)) {
-      console.log(`[Electron] Native target for "${hybridEntry.displayName}" not found, falling back to web player`);
-      broadcastProgress({
-        step: 4,
-        phase: 'opening',
-        targetName: hybridEntry.displayName,
-        message: effectiveQuery
-          ? (effectiveActionType === 'play'
-              ? `Playing "${effectiveQuery}" on ${hybridEntry.displayName} Web Player...`
-              : `Opening ${hybridEntry.displayName} for "${effectiveQuery}" in browser...`)
-          : `Opening ${hybridEntry.displayName} in browser...`,
-      });
-
-      const launchResult = await launchApp(hybridEntry.id, { query: effectiveQuery, actionType: effectiveActionType });
+    if (registryEntry) {
+      console.log(`[Electron] Launching matched registry target "${registryEntry.displayName}" (${registryEntry.type})`);
+      const launchResult = await launchApp(registryEntry.id, { query: effectiveQuery, actionType: effectiveActionType });
       const finalPhase = launchResult.success ? 'success' : 'failed';
-      const finalMessage = launchResult.message || (launchResult.success ? `Opened ${launchResult.displayName}` : (launchResult.error || 'Failed to launch web fallback'));
+      const finalMessage = launchResult.message || (launchResult.success ? `Opened ${launchResult.displayName}` : (launchResult.error || `Failed to launch ${registryEntry.displayName}`));
 
       broadcastProgress({
         step: 5,
         phase: finalPhase,
-        targetName: hybridEntry.displayName,
+        targetName: registryEntry.displayName,
         message: finalMessage,
       });
 
@@ -1029,13 +1037,45 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
         executionMode,
         targetInfo: {
           status: 'found',
-          destinationType: 'web-fallback',
-          explanation: `Opened ${hybridEntry.displayName} via web player`,
+          destinationType: registryEntry.type === 'native' ? 'taskbar-fallback' : 'web-fallback',
+          explanation: finalMessage,
         },
       };
     }
 
-    const errorMsg = targetInfo.explanation || `Could not find "${targetQuery}" in installed applications or desktop shortcuts.`;
+    // Logical fallback: target was genuinely not found anywhere on this PC -> search Google if sensible
+    const webQuery = cleanTargetName.replace(/[?.!]+$/, '').trim();
+    if (webQuery && !/^[a-zA-Z]:\\/.test(webQuery)) {
+      const searchResult = await launchApp('google', { query: webQuery, actionType: 'search' });
+      const searchMsg = `"${webQuery}" was not found on this PC — opened Google Search instead.`;
+      broadcastProgress({
+        step: 5,
+        phase: searchResult.success ? 'success' : 'failed',
+        targetName: `Google Search: "${webQuery}"`,
+        message: searchMsg,
+      });
+      if (avatarWindow && !avatarWindow.isDestroyed()) {
+        avatarWindow.webContents.send('companion:sync-state', {
+          avatarState: searchResult.success ? 'Success' : 'Error',
+          taskState: searchResult.success ? 'success' : 'failed',
+          isMoving: false,
+        });
+      }
+      return {
+        success: searchResult.success,
+        verified: searchResult.verified,
+        displayName: `Google Search: "${webQuery}"`,
+        message: searchMsg,
+        executionMode,
+        targetInfo: {
+          status: 'found',
+          destinationType: 'taskbar-fallback',
+          explanation: searchMsg,
+        },
+      };
+    }
+
+    const errorMsg = targetInfo.explanation || `Could not find "${targetQuery}" on this PC.`;
     broadcastProgress({
       step: 5,
       phase: 'failed',
@@ -1485,6 +1525,14 @@ ipcMain.handle('companion:execute-local-automation', async (_event, rawCommand) 
   return executeLocalAutomation(String(rawCommand || ''));
 });
 
+ipcMain.handle('companion:jarvis-status', async () => {
+  return getJarvisStatus();
+});
+
+ipcMain.handle('companion:jarvis-config', async (_event, patch) => {
+  return setJarvisConfig(patch || {});
+});
+
 ipcMain.handle('companion:start-duration-watch', (_event, data = {}) => {
   const targetHint = data.targetHint || 'YouTube';
   const durationSeconds = Number(data.durationSeconds || 0);
@@ -1573,15 +1621,20 @@ ipcMain.handle('companion:trigger-voice-typing', async () => {
   const { exec } = require('child_process');
   const psFile = path.join(__dirname, 'triggerVoiceTyping.ps1');
   return new Promise((resolve) => {
-    exec(`powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${psFile}"`, (err, stdout) => {
-      if (err) {
-        console.warn('[Electron] Trigger voice typing error:', err);
-        resolve(false);
-      } else {
-        console.log('[Electron] Triggered Windows Voice Typing (Win+H):', (stdout || '').trim());
-        resolve(true);
-      }
-    });
+    try {
+      const child = exec(`"${PS_EXE_PATH}" -NoProfile -ExecutionPolicy Bypass -File "${psFile}"`, { windowsHide: true }, (err, stdout) => {
+        if (err) {
+          console.warn('[Electron] Trigger voice typing error:', err);
+          resolve(false);
+        } else {
+          console.log('[Electron] Triggered Windows Voice Typing (Win+H):', (stdout || '').trim());
+          resolve(true);
+        }
+      });
+      child.on('error', () => resolve(false));
+    } catch {
+      resolve(false);
+    }
   });
 });
 

@@ -3050,6 +3050,84 @@ body.avatar-window-mode #root {
   box-shadow: var(--shadow-md), var(--glow-primary);
 }
 
+/* Compact row holding Chat & Sleep/Wake Up pills below floating Doraemon */
+.avatar-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.avatar-controls-row .avatar-hint-pill {
+  margin-top: 0;
+  padding: 4px 10px;
+}
+
+/* Sleep / Wake Up Glassmorphic Pill Button */
+.avatar-sleep-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: #ede9fe;
+  background: rgba(24, 18, 43, 0.84);
+  -webkit-backdrop-filter: blur(var(--glass-blur-sm)) saturate(145%);
+  backdrop-filter: blur(var(--glass-blur-sm)) saturate(145%);
+  border: 1px solid rgba(167, 139, 250, 0.48);
+  padding: 4px 10px;
+  border-radius: 999px;
+  box-shadow: var(--shadow-md), 0 0 12px rgba(139, 92, 246, 0.25), inset 0 1px 0 var(--glass-highlight);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  white-space: nowrap;
+  transition: transform 0.18s ease, background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, color 0.22s ease;
+}
+
+.avatar-chatbox-expanded-layout .avatar-compact-stage .avatar-sleep-pill {
+  margin-top: 6px;
+}
+
+.avatar-sleep-pill:hover {
+  background: rgba(91, 33, 182, 0.65);
+  border-color: rgba(196, 181, 253, 0.88);
+  color: #ffffff;
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md), 0 0 16px rgba(139, 92, 246, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.avatar-sleep-pill:active {
+  transform: translateY(0) scale(0.95);
+}
+
+.avatar-sleep-pill:focus-visible {
+  outline: 2px solid #a78bfa;
+  outline-offset: 2px;
+}
+
+.avatar-sleep-pill.is-sleeping {
+  color: #fef3c7;
+  background: rgba(49, 29, 89, 0.9);
+  border-color: rgba(196, 181, 253, 0.72);
+  box-shadow: var(--shadow-md), 0 0 16px rgba(167, 139, 250, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.avatar-sleep-pill.is-sleeping:hover {
+  background: rgba(109, 40, 217, 0.8);
+  border-color: rgba(253, 230, 138, 0.85);
+  color: #ffffff;
+  box-shadow: var(--shadow-md), 0 0 18px rgba(167, 139, 250, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.avatar-sleep-pill-icon {
+  font-size: 11px;
+  line-height: 1;
+}
+
 /* Expanded Floating Avatar + Chatbox Container */
 .avatar-chatbox-expanded-layout {
   display: flex;

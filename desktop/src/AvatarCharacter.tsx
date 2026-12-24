@@ -14,6 +14,7 @@ export type AvatarAnimState =
   | 'success'
   | 'error'
   | 'cancelled'
+  | 'sleeping'
 
 interface AvatarCharacterProps {
   state: AvatarAnimState
@@ -77,6 +78,7 @@ export default function AvatarCharacter({
   const isWaiting = state === 'waiting'
   const isError = state === 'error'
   const isCancelled = state === 'cancelled'
+  const isSleeping = state === 'sleeping'
 
   // Preload all walk frames in memory so walking is instantaneous with zero stutter
   useEffect(() => {
@@ -103,7 +105,9 @@ export default function AvatarCharacter({
 
   const currentDisplaySrc = isWalking ? WALK_FRAMES[walkFrameIdx] : imgSrc
 
-  const filterStyle = isCancelled
+  const filterStyle = isSleeping
+    ? 'brightness(0.86) saturate(0.88) drop-shadow(0 0 18px rgba(139, 92, 246, 0.5)) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.5))'
+    : isCancelled
     ? 'grayscale(0.4) brightness(0.85) drop-shadow(0 8px 16px rgba(0,0,0,0.45))'
     : isError
     ? 'drop-shadow(0 0 16px rgba(239, 68, 68, 0.65)) drop-shadow(0 12px 20px rgba(0,0,0,0.45))'
@@ -309,6 +313,15 @@ export default function AvatarCharacter({
         </div>
       )}
 
+      {/* Sleeping state: Floating Zzz effect */}
+      {isSleeping && (
+        <div className="doraemon-fx-sleeping" aria-hidden="true">
+          <span className="sleep-z sleep-z-1">z</span>
+          <span className="sleep-z sleep-z-2">z</span>
+          <span className="sleep-z sleep-z-3">Z</span>
+        </div>
+      )}
+
       {/* ── Doraemon Character Display (Walk frames or Idle Companion) ─── */}
       <div
         className="doraemon-character-stage"
@@ -319,7 +332,7 @@ export default function AvatarCharacter({
           justifyContent: 'center',
           height: Math.round(size * 1.36),
           filter: filterStyle,
-          transition: 'filter 0.3s ease',
+          transition: 'filter 0.45s ease',
         }}
       >
         <div className="doraemon-ambient-aura" aria-hidden="true" />

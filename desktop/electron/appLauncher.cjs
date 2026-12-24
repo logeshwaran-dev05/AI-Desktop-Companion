@@ -44,7 +44,7 @@ const APP_REGISTRY = [
   {
     id: 'explorer',
     displayName: 'File Explorer',
-    aliases: ['explorer', 'files', 'my computer', 'file manager', 'folders'],
+    aliases: ['file explorer', 'windows explorer', 'explorer', 'files', 'my computer', 'file manager', 'folders'],
     launchCommand: 'cmd.exe /c start "" explorer',
     processNames: ['explorer.exe'],
     type: 'native',
@@ -79,6 +79,22 @@ const APP_REGISTRY = [
     aliases: ['vscode', 'vs code', 'code', 'editor'],
     launchCommand: 'cmd.exe /c start "" code',
     processNames: ['Code.exe'],
+    type: 'native',
+  },
+  {
+    id: 'settings',
+    displayName: 'Windows Settings',
+    aliases: ['settings', 'windows settings', 'system settings', 'pc settings'],
+    launchCommand: 'cmd.exe /c start ms-settings:',
+    processNames: ['SystemSettings.exe'],
+    type: 'native',
+  },
+  {
+    id: 'taskmanager',
+    displayName: 'Task Manager',
+    aliases: ['task manager', 'taskmgr', 'tasks monitor', 'processes'],
+    launchCommand: 'cmd.exe /c start "" taskmgr',
+    processNames: ['Taskmgr.exe'],
     type: 'native',
   },
 
@@ -662,9 +678,12 @@ async function launchApp(appId, options = {}) {
   const rawTarget = (appId || '').trim();
   const normalized = rawTarget.toLowerCase();
 
-  // 1. Find entry in registry by ID or alias
+  // 1. Find entry in registry by ID, displayName, or alias
   const appEntry = APP_REGISTRY.find(
-    (a) => a.id === normalized || (a.aliases && a.aliases.includes(normalized))
+    (a) =>
+      a.id === normalized ||
+      a.displayName.toLowerCase() === normalized ||
+      (a.aliases && a.aliases.includes(normalized))
   );
 
   // 2. Handle known Web-first apps (e.g. YouTube, Netflix, ChatGPT)
@@ -704,7 +723,7 @@ async function launchApp(appId, options = {}) {
     // If query is requested for a hybrid app like Spotify with searchUrl
     if (options.query && appEntry.searchUrl) {
       if (appEntry.id === 'spotify') {
-        exec(`cmd.exe /c start spotify:search:${encodeURIComponent(options.query)}`, { windowsHide: false }, () => { });
+        exec(`cmd.exe /c start spotify:search:${encodeURIComponent(options.query)}`, { windowsHide: true }, () => { });
         const isNative = await waitForProcess(appEntry.processNames, 1500);
         if (isNative) {
           return {
@@ -728,7 +747,7 @@ async function launchApp(appId, options = {}) {
     }
 
     console.log(`[Launcher] Attempting native launch for ${appEntry.displayName}`);
-    exec(appEntry.launchCommand, { windowsHide: false }, () => { });
+    exec(appEntry.launchCommand, { windowsHide: true }, () => { });
 
     // Verify native process within 1.8 seconds
     const isNativeRunning = await waitForProcess(appEntry.processNames, 1800);
