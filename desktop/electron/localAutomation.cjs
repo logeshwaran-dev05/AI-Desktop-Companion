@@ -14,6 +14,8 @@ const crypto = require('crypto');
 const { execFile, exec } = require('child_process');
 const { APP_REGISTRY, launchApp } = require('./appLauncher.cjs');
 const {
+  getJarvisConfig,
+  setJarvisConfig,
   tryBuiltInOsAndCmdTask,
   planWithJarvisLLM,
   redactSensitiveText,
@@ -152,24 +154,30 @@ function buildFollowUpSuggestions(clauses, results) {
   if (results.some((r) => r && r.requiresConfirmation)) {
     return ['Yes', 'Cancel'];
   }
-  const joined = clauses.join(' ').toLowerCase();
-  const last = conversationState.lastTarget;
+  const explicitSug = results.map((r) => r && r.customSuggestions).find((s) => Array.isArray(s) && s.length);
+  if (explicitSug) return explicitSug;
+
+  const isPureChatOrTelemetry = results.length > 0 && results.every((r) => r && r.isChat);
+  if (isPureChatOrTelemetry) {
+    return ["What's on my screen", 'System status', 'Open Notepad and type hello'];
+  }
+
+  const actedId = results.map((r) => r && r.actedTargetId).find(Boolean);
   if (results.some((r) => String(r.displayName || '').includes('Diagnostics') || String(r.displayName || '').includes('Battery'))) {
-    return ['Check IP', 'Open Task Manager', 'List files on desktop'];
+    return ['Check IP', 'Open Task Manager', 'Startup apps and top apps'];
   }
-  if (/^(?:hi|hello|hey|who are you|what can you do)/i.test(joined)) {
-    return ['System status', 'Open Notepad and type hi', 'Type in GPT write leave mail and paste in mail'];
-  }
-  if (last && last.id === 'notepad') {
+  if (actedId === 'notepad') {
     return ['Type Hello World in it', 'Paste in it', 'Close it'];
   }
-  if (last && last.isAiWeb) {
+  if (actedId && ['chatgpt', 'gemini', 'claude'].includes(actedId)) {
     return ['Copy from GPT and paste at Gmail', 'Copy from GPT and paste at Notepad', 'Close it'];
   }
-  if (last && (last.kind === 'app' || last.kind === 'web' || last.kind === 'url')) {
-    return [`Minimize ${last.displayName}`, 'Take a screenshot', `Close ${last.displayName}`];
+  if (actedId) {
+    const last = conversationState.lastTarget;
+    const label = (last && last.displayName) || actedId;
+    return [`Minimize ${label}`, 'Take a screenshot', `Close ${label}`];
   }
-  return ['System status', 'Open File Explorer', 'Open Notepad and type hi'];
+  return ['System status', 'Open File Explorer', 'Open Notepad and type hello'];
 }
 
 function sleep(ms) {
@@ -1086,24 +1094,95 @@ function parseMathCommand(rawText) {
   return safeEvalArithmetic(wordOps);
 }
 
+function normalizeChatSlang(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\bhru\b/gi, 'how are you')
+    .replace(/\bwyd\b/gi, 'what are you doing')
+    .replace(/\b(?:wsp|wassup|whassup|sup)\b/gi, 'what is up')
+    .replace(/\b(?:thx|ty)\b/gi, 'thank you')
+    .replace(/\b(?:pls|plz)\b/gi, 'please')
+    .replace(/\bwat\b|\bwht\b/gi, 'what')
+    .replace(/\bdoin\b/gi, 'doing')
+    .replace(/\bu\b/gi, 'you')
+    .replace(/\br\b/gi, 'are')
+    .replace(/\bur\b/gi, 'your');
+}
+
 async function tryJarvisSystemOrChatClause(rawText) {
-  const low = String(rawText || '').trim().replace(/[?!.]+$/g, '').toLowerCase();
+  const expanded = normalizeChatSlang(rawText);
+  const low = expanded.replace(/[?!.]+$/g, '').toLowerCase();
   if (!low) return null;
 
-  // 0. API key explanation ("why u need api key", "do i need api key")
-  if (/(?:why\s+(?:do\s+you|u|we|does\s+it)?\s*need\s+(?:an?\s+)?api\s*key|what\s+is\s+(?:the\s+)?api\s*key\s+for|do\s+i\s+need\s+(?:an?\s+)?api\s*key)/i.test(low)) {
+  const cfg = getJarvisConfig();
+  const userName = cfg.userName ? String(cfg.userName).trim() : '';
+  const nameTag = userName ? `, ${userName}` : '';
+
+  // 0. Personal Companion Memory ("my name is ...", "remember ...", "what is my name", "what do you remember")
+  const nameSetMatch = expanded.match(/^(?:my\s+name\s+is|call\s+me|i\s+am|i'm)\s+([a-z][a-z0-9 _'-]{1,28})$/i);
+  if (nameSetMatch && !/^(?:ready|here|fine|good|ok|okay|tired|bored|back|working|busy|doing)/i.test(nameSetMatch[1].trim())) {
+    const newName = nameSetMatch[1].trim();
+    setJarvisConfig({ userName: newName });
     return {
       success: true,
-      displayName: 'Offline Engine vs Optional API Key',
-      message:
-        'You do NOT need an API key for normal Windows automation (opening apps, typing in Notepad, Calculator math, clicking buttons, OCR screen reading, YouTube, folders, or system checks). An API key or free local Ollama is only needed if you want AI to invent original text (poems/emails offline) or answer open-ended general-knowledge questions.',
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message: `Nice to meet you, ${newName}! I'll remember your name. How can I help on your PC right now?`,
+      customSuggestions: ['Who are you?', 'What can you do?', 'System status'],
+    };
+  }
+  if (/^(?:what(?:'s|\s+is)\s+my\s+name|do\s+you\s+(?:know|remember)\s+my\s+name|who\s+am\s+i)$/i.test(low)) {
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Doraemon Memory',
+      message: userName
+        ? `Your name is ${userName}!`
+        : "You haven't told me your name yet — just say \"my name is ...\" and I'll remember it!",
+      customSuggestions: userName ? ['Remember a note', 'System status'] : ['My name is Friend', 'What can you do?'],
+    };
+  }
+  const rememberMatch = expanded.match(/^(?:please\s+)?remember(?:\s+that)?\s+(.+)$/i);
+  if (rememberMatch) {
+    const note = redactSensitiveText(rememberMatch[1].trim());
+    const nextMem = [...(Array.isArray(cfg.memories) ? cfg.memories : []), { note, at: new Date().toLocaleDateString() }].slice(-15);
+    setJarvisConfig({ memories: nextMem });
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Doraemon Memory',
+      message: `Got it${nameTag}, I'll remember: "${note}".`,
+      customSuggestions: ['What do you remember?', 'System status', 'Open Notepad and type hello'],
+    };
+  }
+  if (/^(?:what\s+(?:did\s+i\s+(?:say|tell\s+you)|do\s+you\s+remember)|show\s+memories|my\s+notes)$/i.test(low)) {
+    const list = Array.isArray(cfg.memories) ? cfg.memories : [];
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Doraemon Memory',
+      message: list.length
+        ? `Here is what I remember${nameTag}: ${list.map((m, idx) => `${idx + 1}) ${m.note}`).join(' | ')}`
+        : `Nothing saved in memory yet${nameTag}. Say "remember ..." anytime!`,
+      customSuggestions: ['System status', "What's on my screen"],
     };
   }
 
-  // 0.5 Safe Calculator & Math Engine ("do 1+1", "12 * 30", "add 12 and 30", "calculate ...")
+  // 0.1 API key explanation ("why u need api key", "why do you need api key", "do i need api key")
+  if (/(?:why\s+(?:(?:do|does)\s+)?(?:you|we|it)?\s*need\s+(?:an?\s+)?api\s*key|what\s+is\s+(?:the\s+)?api\s*key\s+for|do\s+i\s+need\s+(?:an?\s+)?api\s*key)/i.test(low)) {
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Offline Engine vs Optional API Key',
+      message:
+        `You do NOT need an API key${nameTag} for everyday Windows automation — opening apps, typing in Notepad, Calculator math, clicking buttons, OCR screen reading, YouTube, folders, and PC health all run 100% locally for free. An API key or free local Ollama is only optional if you want AI to invent original writing offline or answer general-knowledge trivia directly in chat.`,
+    };
+  }
+
+  // 0.2 Safe Calculator & Math Engine ("do 1+1", "12 * 30", "add 12 and 30", "calculate ...")
   const mathRes = parseMathCommand(rawText);
   if (mathRes) {
-    // If Calculator is open or lastTarget was calculator, type it cleanly on screen too
     const calcScript = `
 ${WIN32_CSHARP_TYPE}
 $h = [VertexWin32]::FindWindowByHints(@('Calculator', 'CalculatorApp'))
@@ -1120,33 +1199,101 @@ if ($h -ne [IntPtr]::Zero) {
     const onCalc = calcTyped.ok && calcTyped.stdout.includes('CALC_TYPED');
     return {
       success: true,
+      isChat: true,
       displayName: 'Calculator',
       message: `${mathRes.expr} = ${mathRes.value}${onCalc ? ' (entered in Calculator)' : ''}`,
+      customSuggestions: ['Open Calculator', 'Calculate 12 * 30', 'System status'],
     };
   }
 
-  // 1. Identity & greetings
-  if (/^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening))$/.test(low)) {
+  // 1. Conversational Identity, Combined Prompts ("who are you , what u do"), Greetings, & Small Talk
+  const asksIdentity = /(?:who\s+are\s+you|who\s+is\s+this|introduce\s+yourself|what\s+is\s+your\s+name|about\s+yourself|are\s+you\s+(?:doraemon|ai|a\s+bot|real))/.test(low);
+  const asksCaps = /(?:what\s+(?:can|do)\s+you\s+do|what\s+you\s+do|how\s+can\s+you\s+help|your\s+features|capabilities|^help$|^commands$)/.test(low);
+  if (asksIdentity && asksCaps) {
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message:
+        `I'm Doraemon, your JM Vertex AI Desktop Companion${nameTag}! Right on your Windows PC, I can open apps and websites, type accurately into Notepad or emails, read what's on your screen, click buttons, calculate math, check PC health, and play YouTube or music with timers — all with voice or text.`,
+      customSuggestions: ['Open Notepad and type hello team', "What's on my screen", 'Startup apps and top apps'],
+    };
+  }
+  if (asksIdentity) {
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message:
+        `I'm Doraemon, your JM Vertex AI Desktop Companion${nameTag}! Think of me as your hands-free Windows buddy ready to chat, control apps, read your screen, and handle everyday PC work.`,
+      customSuggestions: ['What can you do?', 'System status', 'Open Notepad and type hello'],
+    };
+  }
+  if (asksCaps) {
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Capabilities',
+      message:
+        `Here's what we can do together${nameTag}: try "open notepad and type hello team", "do 12*30", "what's on my screen", "click Save", "startup apps and top apps", "copy from gpt and paste at mail", or "play yt shorts for 10 min".`,
+      customSuggestions: ['Open Notepad and type hello team', "What's on my screen", 'Calculate 12 * 30'],
+    };
+  }
+
+  if (/^(?:hi+|hello+|hey+|heyy+|good\s+(?:morning|afternoon|evening)|yo+|namaste|hola|greetings)(?:\s+(?:jarvis|doraemon|companion|buddy|friend|there))?$/.test(low)) {
     const hr = new Date().getHours();
     const part = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
     return {
       success: true,
-      displayName: 'JM Vertex Companion',
-      message: `${part}! Systems are online and ready. Tell me any app, multi-task workflow, or system check you need.`,
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message: `${part}${nameTag}! I'm wide awake and ready on your desktop. Want to open an app, check what's on your screen, or just chat?`,
+      customSuggestions: ['What can you do?', 'System status', 'Open Notepad and type hello'],
     };
   }
-  if (/^(?:who\s+are\s+you|introduce\s+yourself|what\s+is\s+your\s+name)$/.test(low)) {
+
+  if (/(?:how\s+are\s+you|how\s+you\s+doing|what\s+is\s+up|what's\s+up|what\s+are\s+you\s+doing|are\s+you\s+(?:there|awake|ready|listening))/.test(low)) {
     return {
       success: true,
-      displayName: 'JM Vertex Companion',
-      message: 'I am your JM Vertex AI Desktop Companion—your local Windows automation assistant for apps, multitasking, GPT-to-Gmail workflows, media timers, and live system telemetry.',
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message: `I'm doing great and right here on your desktop${nameTag}! All Windows controls and voice are ready — what should we work on next?`,
+      customSuggestions: ['Startup apps and top apps', "What's on my screen", 'Tell me a joke'],
     };
   }
-  if (/^(?:what\s+can\s+you\s+do|help|commands|capabilities)$/.test(low)) {
+
+  if (/^(?:(?:thanks?|thank\s+you)(?:\s+(?:a\s+lot|so\s+much|very\s+much|buddy|doraemon|friend|bro|mate))?|good\s+job|nice(?:\s+work)?|awesome|great(?:\s+job)?|well\s+done|super+|cool+|ok+|okay+|got\s+it|love\s+you|you\s+rock)$/.test(low)) {
     return {
       success: true,
-      displayName: 'Capabilities',
-      message: 'Try multi-tasks like "open notepad and type hi and open calculator", "type in gpt write a leave mail and get info and paste in mail", "play yt shorts for 10 min", "copy from gpt and paste at docs.google.com", or "check system status / battery".',
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message: `Anytime${nameTag}! Glad to help. Just tell me whenever you need anything else.`,
+      customSuggestions: ['System status', "What's on my screen", 'Open Notepad and type hello'],
+    };
+  }
+
+  if (/^(?:bye+|good\s*bye|good\s*night|gn|see\s+(?:you|ya)(?:\s+later)?|cya|take\s+care)$/.test(low)) {
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message: `Take care${nameTag}! I'll stay right here in your tray whenever you call me.`,
+    };
+  }
+
+  if (/(?:tell\s+me\s+(?:a\s+)?joke|make\s+me\s+laugh|say\s+something\s+funny)/.test(low)) {
+    const jokes = [
+      'Why do programmers prefer dark mode? Because light attracts bugs!',
+      'I tried to catch some fog on Windows today... I mist.',
+      'Why did the computer go to the doctor? Because it caught a byte and needed its cache cleared!',
+    ];
+    const picked = jokes[Math.floor(Math.random() * jokes.length)];
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message: picked,
+      customSuggestions: ['Tell me another joke', 'System status', 'Open Notepad and type hello'],
     };
   }
 
@@ -1673,8 +1820,6 @@ async function executeSingleClause(clause, allowLlm = true) {
     const targetInfo = resolveWithContext(openTypeMatch[1]);
     rememberTarget(targetInfo);
     let content = resolveSampleOrLiteralText(openTypeMatch[2]);
-    // If user asked to compose creative/AI text inside an editor ("open notepad and write a poem about AI")
-    // try local JARVIS LLM first when available, falling back smoothly to the sample/literal text
     if (
       allowLlm &&
       /^(?:(?:a|an)\s+)?(?:poem|essay|story|song|quote|joke|letter|leave\s+letter|email|paragraph|summary|script)\b/i.test(content)
@@ -1689,6 +1834,7 @@ async function executeSingleClause(clause, allowLlm = true) {
     const ok = await pasteTextToTarget(targetInfo, content, { pressEnter: false });
     return {
       success: ok,
+      actedTargetId: targetInfo.id,
       displayName: targetInfo.displayName,
       message: ok
         ? `Opened ${targetInfo.displayName} and typed "${content.slice(0, 60)}".`
@@ -1806,6 +1952,7 @@ async function executeSingleClause(clause, allowLlm = true) {
     const ok = await pasteTextToTarget(dstInfo, finalContent, { pressEnter: false });
     return {
       success: ok,
+      actedTargetId: dstInfo.id,
       displayName: dstInfo.displayName,
       message: ok ? `Typed "${finalContent.slice(0, 60)}" into ${dstInfo.displayName}.` : `Failed to type into ${dstInfo.displayName}.`,
     };
@@ -2028,12 +2175,26 @@ async function executeSingleClause(clause, allowLlm = true) {
     }
   }
 
+  const hasExplicitLaunchVerb = /^(?:(?:please|can you|could you)\s+)?(?:open|launch|start|run|go\s+to|visit|navigate\s+to|search(?:\s+for)?|google|find|show|play)\b/i.test(textWithoutDur);
+  const looksLikeBareSingleApp = targetInfo.kind === 'app' || targetInfo.kind === 'web' || targetInfo.kind === 'url';
+
+  if (!hasExplicitLaunchVerb && !looksLikeBareSingleApp) {
+    return {
+      success: true,
+      isChat: true,
+      displayName: 'Doraemon Companion',
+      message: `I heard "${text}". I'm running in offline desktop mode (no local Ollama or AI key connected for open-ended Q&A yet), so I didn't open your browser automatically. Want me to search Google for it or help with a Windows app instead?`,
+      customSuggestions: [`Search ${text.slice(0, 36)} on Google`, 'What can you do?', 'System status'],
+    };
+  }
+
   rememberTarget(targetInfo);
   if (targetInfo.kind === 'web' && !durationSeconds) {
     const tabSwitched = await switchBrowserTabIfOpen(targetInfo.displayName || targetInfo.id);
     if (tabSwitched) {
       return {
         success: true,
+        actedTargetId: targetInfo.id,
         displayName: targetInfo.displayName,
         message: `Switched to open ${targetInfo.displayName} tab.`,
       };
@@ -2045,6 +2206,7 @@ async function executeSingleClause(clause, allowLlm = true) {
     : undefined;
   return {
     success: launchRes.success,
+    actedTargetId: targetInfo.id,
     displayName: launchRes.displayName,
     message: launchRes.success
       ? `Opened ${launchRes.displayName}${durationSeconds > 0 ? ` (timer: ${durationSeconds}s)` : ''}.`

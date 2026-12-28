@@ -803,8 +803,10 @@ export default function App() {
 
     setLaunchState('launching')
     setAvatarState('Working')
-    ttsService.speakWorking(displayName)
-    updateProgressStage('launch_attempted', 'in_progress', `Doraemon physically moving across desktop to ${displayName}…`, 85)
+    if (intent || /^(?:open|launch|start|play|search|run)\b/i.test(rawText.trim())) {
+      ttsService.speakWorking(displayName)
+    }
+    updateProgressStage('launch_attempted', 'in_progress', `Processing "${displayName}"…`, 85)
 
     let taskResult: import('./companion').DesktopTaskResult | null = null
 
@@ -836,11 +838,25 @@ export default function App() {
         typoPreCheck
       ))
 
+    const startsWithExplicitActionVerb =
+      /^(?:(?:please|can\s+you|could\s+you)\s+)?(?:open|launch|start|run|play|stream|watch|scroll|search|google|find|look\s+up|go\s+to|visit|navigate)\b/i.test(
+        typoPreCheck
+      )
+    const isConversationalSentence =
+      !specificChoice &&
+      ((!intent && !startsWithExplicitActionVerb) ||
+        /\b(?:who\s+are\s+you|who\s+r\s+u|what\s+u\s+do|what\s+do\s+u\s+do|how\s+are\s+you|how\s+r\s+u|hru|wyd|wsp|wassup|tell\s+me|my\s+name\s+is|call\s+me|remember\s+|what\s+do\s+you\s+remember|thank\s+you|thanks|thx|good\s+job|nice|awesome|cool|sorry|bye|good\s*night|joke)\b/i.test(
+          typoPreCheck
+        ) ||
+        /[?]|,/.test(typoPreCheck)) &&
+      !startsWithExplicitActionVerb
+
     const isJarvisQuery =
       !specificChoice &&
-      (/^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?|startup\s+apps?|top\s+apps?|memory\s+(?:hogs|usage)|heavy\s+apps?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|what\s+(?:buttons?|controls?|elements?)\s+(?:are\s+)?on\s+(?:my\s+|the\s+)?screen|read\s+(?:my\s+|the\s+)?(?:screen|active\s+window|notepad|browser)|(?:yes|yeah|yep|confirm|go\s+ahead|do\s+it|proceed|no|nope|cancel|abort))[?.!]*$/i.test(
-        typoPreCheck
-      ) ||
+      (isConversationalSentence ||
+        /^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?|startup\s+apps?|top\s+apps?|memory\s+(?:hogs|usage)|heavy\s+apps?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|what\s+(?:buttons?|controls?|elements?)\s+(?:are\s+)?on\s+(?:my\s+|the\s+)?screen|read\s+(?:my\s+|the\s+)?(?:screen|active\s+window|notepad|browser)|(?:yes|yeah|yep|confirm|go\s+ahead|do\s+it|proceed|no|nope|cancel|abort))[?.!]*$/i.test(
+          typoPreCheck
+        ) ||
         /(?:why\s+(?:do\s+you|u|we|does\s+it)?\s*need\s+(?:an?\s+)?api\s*key|what\s+is\s+(?:the\s+)?api\s*key\s+for|do\s+i\s+need\s+(?:an?\s+)?api\s*key)/i.test(typoPreCheck) ||
         /^(?:(?:please|can you|could you)\s+)?(?:do|calculate|compute|solve|eval(?:uate)?|what(?:'s|\s+is))?\s*[\d.]+\s*(?:[+\-*/%^×÷]|plus|minus|times|divided\s+by)\s*[\d.\s+\-*/()%^]+$|^(?:add|subtract|multiply|divide)\s+\d+/i.test(typoPreCheck) ||
         /^(?:(?:please|can you|could you)\s+)?(?:create|make|new|list|show|check|open|clean|clear)\s+(?:a\s+|the\s+|my\s+)?(?:folder|directory|dir|file|files|desktop|downloads?|documents?|pictures|temp(?:\s+files?)?|startup\s+apps?|(?:screen\s+)?(?:buttons?|controls?|elements?))\b/i.test(
