@@ -949,6 +949,55 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
     };
   }
 
+  // ── Hybrid App Direct Query Routing (e.g. Spotify song play/search without Start Menu) ──
+  const hybridAppEntry = !isExplicitFileSearch && APP_REGISTRY && APP_REGISTRY.find(
+    (a) => a.type === 'hybrid' && (
+      (appId && a.id === appId.toLowerCase()) ||
+      a.id === normalizedCandidate ||
+      (a.aliases && a.aliases.includes(normalizedCandidate)) ||
+      (new RegExp('\\b' + a.id + '\\b', 'i')).test(normalizedCandidate) ||
+      (a.aliases && a.aliases.some(alias => (new RegExp('\\b' + alias + '\\b', 'i')).test(normalizedCandidate)))
+    )
+  );
+  if (hybridAppEntry && (hybridAppEntry.id === 'spotify' || effectiveQuery)) {
+    console.log(`[Electron] Direct routing for hybrid app "${hybridAppEntry.displayName}" query="${effectiveQuery}" actionType="${effectiveActionType}"`);
+    broadcastProgress({ step: 2, phase: 'destination_found', targetName: hybridAppEntry.displayName, message: `Connecting to ${hybridAppEntry.displayName}...` });
+    broadcastProgress({
+      step: 4,
+      phase: 'opening',
+      targetName: hybridAppEntry.displayName,
+      message: effectiveQuery
+        ? `${effectiveActionType === 'play' ? 'Playing' : 'Searching'} "${effectiveQuery}" on ${hybridAppEntry.displayName}...`
+        : `Opening ${hybridAppEntry.displayName}...`,
+    });
+    const hybridRes = await launchApp(hybridAppEntry.id, { query: effectiveQuery, actionType: effectiveActionType });
+    if (hybridRes.success && fallbackDurationSec > 0) {
+      scheduleElectronFallbackTimers(hybridAppEntry.displayName, fallbackDurationSec, false);
+    }
+    const hybridPhase = hybridRes.success ? 'success' : 'failed';
+    const hybridMsg = hybridRes.message || (hybridRes.success ? `Opened ${hybridRes.displayName}` : (hybridRes.error || `Failed to open ${hybridAppEntry.displayName}`));
+    broadcastProgress({ step: 5, phase: hybridPhase, targetName: hybridAppEntry.displayName, message: hybridMsg });
+    if (avatarWindow && !avatarWindow.isDestroyed()) {
+      avatarWindow.webContents.send('companion:sync-state', {
+        avatarState: hybridRes.success ? 'Success' : 'Error',
+        taskState: hybridPhase,
+        isMoving: false,
+      });
+    }
+    return {
+      success: hybridRes.success,
+      verified: hybridRes.verified,
+      displayName: hybridRes.displayName,
+      message: hybridMsg,
+      executionMode,
+      targetInfo: {
+        status: 'found',
+        destinationType: 'hybrid-app',
+        explanation: hybridMsg,
+      },
+    };
+  }
+
   // ── Stage 1: Searching for the requested target ────────────────────────────
   const stage1Msg = isAppTarget
     ? `Searching for ${targetLabel}...`
@@ -1189,157 +1238,21 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
           }
         }
       } else {
-        // ── APPLICATION SCENARIO B: No Desktop shortcut -> Start / Search Navigation ──
+        // ── APPLICATION SCENARIO B: Direct Windows App / Packaged Launch (no intrusive Start Menu overlay) ──
         broadcastProgress({
           step: 2,
           phase: 'destination_found',
           targetName: targetInfo.targetName,
-          message: `${targetInfo.targetName} found.`,
+          message: `${targetInfo.targetName} resolved on Windows.`,
         });
 
-        const startBtn = await getStartButtonCoordinates({ workArea, scaleFactor });
-        const startDestX = Math.max(workArea.x + 8, Math.min(startBtn.X - Math.round(AVATAR_CONFIG.windowWidth / 2), workArea.x + workArea.width - AVATAR_CONFIG.windowWidth - 8));
-        const startDestY = Math.max(workArea.y + 8, workArea.y + workArea.height - AVATAR_CONFIG.windowHeight);
-
-        // Step 1: Doraemon moves directly towards the Windows Start button
-        broadcastProgress({
-          step: 3,
-          phase: 'walking',
-          targetName: targetInfo.targetName,
-          message: `Doraemon is moving towards the Start button...`,
-        });
-
-        if (avatarWindow && !avatarWindow.isDestroyed()) {
-          ensureStandaloneAvatar();
-          avatarWindow.show();
-          avatarWindow.setAlwaysOnTop(true, 'screen-saver');
-          avatarWindow.webContents.send('companion:sync-state', {
-            avatarState: 'Working',
-            taskState: 'launching',
-            isMoving: true,
-            chatboxOpen: false,
-          });
-
-          moveResult = await moveAvatarTo(avatarWindow, startDestX, startDestY, { durationMs: 1200 });
-          if (moveResult.cancelled) {
-            broadcastProgress({ step: 5, phase: 'cancelled', message: 'Movement cancelled by user.' });
-            return { success: false, cancelled: true, displayName: targetInfo.targetName, error: 'Movement cancelled by user' };
-          }
-        }
-
-        // Step 2: Open Windows Search interface
-        broadcastProgress({
-          step: 2,
-          phase: 'opening_search',
-          targetName: targetInfo.targetName,
-          message: 'Opening Windows Search...',
-        });
-
-        const searchBox = await openStartAndGetSearchBox({ workArea, scaleFactor });
-
-        // Calculate Search panel bounds and Doraemon position BESIDE the Search field
-        const panelWidth = searchBox.Panel?.Width || 720;
-        const panelLeft = searchBox.Panel?.X || Math.round(workArea.x + (workArea.width - panelWidth) / 2);
-        const panelRight = panelLeft + panelWidth;
-        const searchBoxY = searchBox.Y || (workArea.y + workArea.height - 650);
-
-        // Position Doraemon BESIDE the search panel near the search input field without overlapping
-        const hasLeftClearance = (panelLeft - workArea.x) >= (AVATAR_CONFIG.windowWidth + 14);
-        let searchDestX;
-        let facingBeside;
-        if (hasLeftClearance) {
-          searchDestX = Math.max(workArea.x + 8, panelLeft - AVATAR_CONFIG.windowWidth - 14);
-          facingBeside = 'right'; // Facing right towards the Search panel
-        } else {
-          searchDestX = Math.min(panelRight + 14, workArea.x + workArea.width - AVATAR_CONFIG.windowWidth - 8);
-          facingBeside = 'left'; // Facing left towards the Search panel
-        }
-        const searchDestY = Math.max(workArea.y + 12, Math.min(searchBoxY - 30, workArea.y + workArea.height - AVATAR_CONFIG.windowHeight - 12));
-
-        // Step 3: Move Doraemon beside the Search field
-        broadcastProgress({
-          step: 3,
-          phase: 'moving_to_search_field',
-          targetName: targetInfo.targetName,
-          message: 'Doraemon is moving towards the Search field...',
-        });
-
-        if (avatarWindow && !avatarWindow.isDestroyed()) {
-          avatarWindow.setAlwaysOnTop(true, 'screen-saver');
-          moveResult = await moveAvatarTo(avatarWindow, searchDestX, searchDestY, { durationMs: 900, facing: facingBeside });
-          if (moveResult.cancelled) {
-            await closeStartMenu();
-            broadcastProgress({ step: 5, phase: 'cancelled', message: 'Movement cancelled by user.' });
-            return { success: false, cancelled: true, displayName: targetInfo.targetName, error: 'Movement cancelled by user' };
-          }
-          avatarWindow.webContents.send('companion:sync-state', {
-            avatarState: 'Working',
-            facing: facingBeside,
-            isMoving: false,
-          });
-        }
-
-        // Step 4: Enter search query and wait for real results
-        broadcastProgress({
-          step: 4,
-          phase: 'searching',
-          targetName: targetInfo.targetName,
-          message: `Searching for ${targetInfo.targetName}...`,
-        });
-
-        if (avatarWindow && !avatarWindow.isDestroyed()) {
-          avatarWindow.setAlwaysOnTop(true, 'screen-saver');
-        }
-
-        const searchResult = await searchAndGetResultCoordinates(targetInfo.targetName, { workArea, scaleFactor });
-
-        if (!searchResult || !searchResult.Found) {
-          await closeStartMenu();
-          const failReason = searchResult?.Reason || `Could not find ${targetInfo.targetName} in Windows Search results or installed applications.`;
-          broadcastProgress({
-            step: 5,
-            phase: 'failed',
-            targetName: targetInfo.targetName,
-            error: failReason,
-            message: failReason,
-          });
-          if (avatarWindow && !avatarWindow.isDestroyed()) {
-            avatarWindow.webContents.send('companion:sync-state', { avatarState: 'Error', taskState: 'failed', isMoving: false });
-          }
-          return { success: false, verified: false, displayName: targetInfo.targetName, error: failReason };
-        }
-
-        // Step 5: Search results found
         broadcastProgress({
           step: 5,
           phase: 'results_found',
           targetName: targetInfo.targetName,
-          message: 'Search results found.',
+          message: `Launching ${targetInfo.targetName} cleanly...`,
         });
 
-        const selectedResultName = searchResult.Name || targetInfo.targetName;
-
-        // Step 6: Move Doraemon towards the selected result while staying beside the panel
-        broadcastProgress({
-          step: 6,
-          phase: 'moving_to_result',
-          targetName: targetInfo.targetName,
-          message: `Doraemon is moving towards ${selectedResultName}...`,
-        });
-
-        if (avatarWindow && !avatarWindow.isDestroyed()) {
-          avatarWindow.setAlwaysOnTop(true, 'screen-saver');
-          const resY = searchResult.Y || (searchBoxY + 84);
-          const resDestY = Math.max(workArea.y + 12, Math.min(resY - 40, workArea.y + workArea.height - AVATAR_CONFIG.windowHeight - 12));
-          moveResult = await moveAvatarTo(avatarWindow, searchDestX, resDestY, { durationMs: 800, facing: facingBeside });
-          if (moveResult.cancelled) {
-            await closeStartMenu();
-            broadcastProgress({ step: 5, phase: 'cancelled', message: 'Movement cancelled by user.' });
-            return { success: false, cancelled: true, displayName: targetInfo.targetName, error: 'Movement cancelled by user' };
-          }
-        }
-
-        // Step 7: Open the application
         broadcastProgress({
           step: 7,
           phase: 'opening',
@@ -1352,36 +1265,48 @@ ipcMain.handle('companion:start-desktop-task', async (_event, payload = {}) => {
           verified = true;
         } else {
           const { exec } = require('child_process');
-          const isExplorerApp = (targetInfo.targetName && targetInfo.targetName.toLowerCase().includes('explorer')) ||
+          const isExplorerAppTarget = (targetInfo.targetName && targetInfo.targetName.toLowerCase().includes('explorer')) ||
             (targetInfo.launchTarget && targetInfo.launchTarget.toLowerCase().includes('explorer')) ||
             (targetInfo.processNames && targetInfo.processNames.includes('explorer.exe'));
 
-          if (isExplorerApp) {
+          if (isExplorerAppTarget) {
             exec('cmd.exe /c start "" explorer.exe');
             verified = true;
             openSuccess = true;
-          } else if (targetInfo.launchType === 'packaged' && targetInfo.appUserModelId) {
-            exec(`cmd.exe /c start shell:AppsFolder\\${targetInfo.appUserModelId}`);
+          } else if ((targetInfo.launchType === 'packaged' || targetInfo.launchType === 'packaged_app') && targetInfo.appUserModelId) {
+            exec(`cmd.exe /c start "" "shell:AppsFolder\\${targetInfo.appUserModelId}"`);
             const processCandidates = getCanonicalProcessNames(targetInfo.targetName, targetInfo.processNames || []);
-            verified = await waitForProcess(processCandidates, 4000);
+            verified = await waitForProcess(processCandidates, 5500);
             openSuccess = verified;
           } else if (targetInfo.launchTarget) {
             exec(`cmd.exe /c start "" "${targetInfo.launchTarget}"`);
             const processCandidates = getCanonicalProcessNames(targetInfo.targetName, targetInfo.processNames || []);
-            verified = await waitForProcess(processCandidates, 4000);
+            verified = await waitForProcess(processCandidates, 5500);
             openSuccess = verified;
           } else {
-            const launchRes = await launchApp(appId || targetInfo.targetName, { query });
+            const launchRes = await launchApp(appId || targetInfo.targetName, { query: effectiveQuery, actionType: effectiveActionType });
             openSuccess = launchRes.success;
             verified = launchRes.verified;
             openError = launchRes.error;
+          }
+
+          // Fallback check by visible window title (handles UWP apps like Spotify/Calculator whose exe name differs)
+          if (!openSuccess) {
+            const hintOut = runPowerShellEncoded(`. '${path.join(__dirname, 'win32Helper.ps1').replace(/'/g, "''")}'; $h = [VertexWin32]::FindWindowByHints(@('${String(targetInfo.targetName || appId || '').replace(/'/g, "''")}')); if ($h -ne [IntPtr]::Zero) { [void][VertexWin32]::FocusHwnd($h); Write-Output 'VISIBLE' }`, 4000);
+            if (hintOut.includes('VISIBLE')) {
+              openSuccess = true;
+              verified = true;
+              openError = undefined;
+            }
+          } else {
+            // Focus launched window cleanly in foreground
+            runPowerShellEncoded(`. '${path.join(__dirname, 'win32Helper.ps1').replace(/'/g, "''")}'; $h = [VertexWin32]::FindWindowByHints(@('${String(targetInfo.targetName || appId || '').replace(/'/g, "''")}')); if ($h -ne [IntPtr]::Zero) { [void][VertexWin32]::FocusHwnd($h) }`, 3500);
           }
 
           if (!openSuccess && !openError) {
             openError = `Process verification timed out for ${targetInfo.targetName} in Windows tasklist.`;
           }
         }
-        await closeStartMenu();
       }
     } else {
       // ── FILE OR FOLDER DISCOVERY ROUTE ─────────────────────────────────────
@@ -1498,6 +1423,35 @@ ipcMain.handle('companion:close-dashboard', () => {
     dashboardWindow.hide();
   }
   return true;
+});
+
+ipcMain.handle('companion:minimize-dashboard', () => {
+  if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+    dashboardWindow.minimize();
+  }
+  return true;
+});
+
+ipcMain.handle('companion:power-action', (_event, action) => {
+  const act = String(action || '').toLowerCase().trim();
+  const { exec } = require('child_process');
+  if (act === 'lock') {
+    runPowerShellEncoded('rundll32.exe user32.dll,LockWorkStation', 3000);
+    return { ok: true, message: 'Locked Windows workstation.' };
+  }
+  if (act === 'sleep') {
+    runPowerShellEncoded('Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState([System.Windows.Forms.PowerState]::Suspend, $false, $false)', 4000);
+    return { ok: true, message: 'Putting PC to sleep.' };
+  }
+  if (act === 'restart') {
+    exec('shutdown /r /t 5', { windowsHide: true }, () => {});
+    return { ok: true, message: 'Restarting Windows in 5 seconds.' };
+  }
+  if (act === 'shutdown') {
+    exec('shutdown /s /t 5', { windowsHide: true }, () => {});
+    return { ok: true, message: 'Shutting down Windows in 5 seconds.' };
+  }
+  return { ok: false, error: `Unknown power action: ${action}` };
 });
 
 ipcMain.handle('companion:sleep-avatar', () => {

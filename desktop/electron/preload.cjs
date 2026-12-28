@@ -6,6 +6,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('companionAPI', {
   openDashboard: () => ipcRenderer.invoke('companion:open-dashboard'),
   closeDashboard: () => ipcRenderer.invoke('companion:close-dashboard'),
+  minimizeDashboard: () => ipcRenderer.invoke('companion:minimize-dashboard'),
+  powerAction: (action) => ipcRenderer.invoke('companion:power-action', action),
   sleepAvatar: () => ipcRenderer.invoke('companion:sleep-avatar'),
   wakeAvatar: () => ipcRenderer.invoke('companion:wake-avatar'),
   quitApp: () => ipcRenderer.invoke('companion:quit-app'),

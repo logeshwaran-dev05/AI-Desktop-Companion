@@ -282,6 +282,7 @@ export default function App() {
   const [executionMode, setExecutionMode] = useState<'real' | 'mock'>('real')
   const [facing, setFacing] = useState<'left' | 'right'>('right')
   const [isInTransit, setIsInTransit] = useState(false)
+  const [pendingPowerAction, setPendingPowerAction] = useState<'sleep' | 'restart' | 'shutdown' | null>(null)
 
   // ── Floating Chatbox toggle (in avatar mode) ──
   const [isChatboxOpen, setIsChatboxOpen] = useState(false)
@@ -854,7 +855,7 @@ export default function App() {
     const isJarvisQuery =
       !specificChoice &&
       (isConversationalSentence ||
-        /^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?|startup\s+apps?|top\s+apps?|memory\s+(?:hogs|usage)|heavy\s+apps?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|what\s+(?:buttons?|controls?|elements?)\s+(?:are\s+)?on\s+(?:my\s+|the\s+)?screen|read\s+(?:my\s+|the\s+)?(?:screen|active\s+window|notepad|browser)|(?:yes|yeah|yep|confirm|go\s+ahead|do\s+it|proceed|no|nope|cancel|abort))[?.!]*$/i.test(
+        /^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?|startup\s+apps?|top\s+apps?|memory\s+(?:hogs|usage)|heavy\s+apps?)|(?:lock|sleep|shut\s*down|power\s*off|turn\s*off|restart|reboot)\s+(?:the\s+)?(?:screen|pc|computer|laptop|workstation|windows)|put\s+(?:the\s+)?(?:pc|computer)\s+to\s+sleep|(?:close|quit|exit)\s+(?:companion|omnicompanion|jm\s*vertex|yourself|this\s+app)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|what\s+(?:buttons?|controls?|elements?)\s+(?:are\s+)?on\s+(?:my\s+|the\s+)?screen|read\s+(?:my\s+|the\s+)?(?:screen|active\s+window|notepad|browser)|(?:yes|yeah|yep|confirm|go\s+ahead|do\s+it|proceed|no|nope|cancel|abort))[?.!]*$/i.test(
           typoPreCheck
         ) ||
         /(?:why\s+(?:do\s+you|u|we|does\s+it)?\s*need\s+(?:an?\s+)?api\s*key|what\s+is\s+(?:the\s+)?api\s*key\s+for|do\s+i\s+need\s+(?:an?\s+)?api\s*key)/i.test(typoPreCheck) ||
@@ -1924,9 +1925,34 @@ export default function App() {
                   window.companionAPI.wakeAvatar()
                 }
               }}
-              title="Ensure Doraemon is visible and floating on desktop"
+              title="Show Doraemon avatar floating on desktop"
             >
               ✦ Show Avatar
+            </button>
+            <button
+              type="button"
+              className="mc-btn-pill"
+              onClick={() => window.companionAPI?.minimizeDashboard?.()}
+              title="Minimize Dashboard"
+            >
+              — Minimize
+            </button>
+            <button
+              type="button"
+              className="mc-btn-pill"
+              onClick={() => window.companionAPI?.closeDashboard?.()}
+              title="Hide Dashboard to System Tray"
+            >
+              ✕ Hide to Tray
+            </button>
+            <button
+              type="button"
+              className="mc-btn-pill"
+              style={{ borderColor: 'var(--status-danger)', color: 'var(--status-danger)' }}
+              onClick={() => window.companionAPI?.quitApp?.()}
+              title="Close JM Vertex Companion completely"
+            >
+              ⏻ Close App
             </button>
           </div>
         </header>
@@ -2088,11 +2114,11 @@ export default function App() {
                   <span className="mc-chip-label">Common tasks:</span>
                   {[
                     ['📝', 'Open Notepad and type hello team'],
+                    ['🎵', 'Play Believer on Spotify'],
                     ['👁️', "What's on my screen"],
                     ['🚀', 'Startup apps and top apps'],
                     ['🔢', 'Calculate 12 * 30'],
                     ['📁', 'Open File Explorer'],
-                    ['💻', 'Open VS Code'],
                   ].map(([icon, label]) => (
                     <button
                       key={label}
@@ -2105,6 +2131,117 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+
+                {/* Companion & Windows Quick Controls */}
+                <div className="mc-chips-row" style={{ paddingTop: 4, borderTop: '1px solid var(--glass-border)' }}>
+                  <span className="mc-chip-label">System &amp; App:</span>
+                  <button
+                    type="button"
+                    className="mc-chip-btn"
+                    onClick={() => {
+                      const next = !isSleeping
+                      setIsSleeping(next)
+                      if (next) window.companionAPI?.sleepAvatar?.()
+                      else window.companionAPI?.wakeAvatar?.()
+                      window.companionAPI?.sendSyncState({ isSleeping: next })
+                    }}
+                  >
+                    <span>{isSleeping ? '☀️' : '🌙'}</span>
+                    <span>{isSleeping ? 'Wake Avatar' : 'Sleep Avatar'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-chip-btn"
+                    onClick={() => window.companionAPI?.powerAction?.('lock')}
+                  >
+                    <span>🔒</span>
+                    <span>Lock PC</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-chip-btn"
+                    onClick={() => setPendingPowerAction('sleep')}
+                  >
+                    <span>💤</span>
+                    <span>Sleep PC</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-chip-btn"
+                    onClick={() => setPendingPowerAction('restart')}
+                  >
+                    <span>🔄</span>
+                    <span>Restart PC</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-chip-btn"
+                    onClick={() => setPendingPowerAction('shutdown')}
+                  >
+                    <span>⏻</span>
+                    <span>Shut Down PC</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-chip-btn"
+                    onClick={() => window.companionAPI?.relaunchApp?.()}
+                  >
+                    <span>⚡</span>
+                    <span>Restart App</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-chip-btn"
+                    onClick={() => window.companionAPI?.quitApp?.()}
+                  >
+                    <span>✕</span>
+                    <span>Close App</span>
+                  </button>
+                </div>
+
+                {pendingPowerAction && (
+                  <div
+                    role="alertdialog"
+                    aria-label="Confirm power action"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      padding: '10px 14px',
+                      borderRadius: 10,
+                      background: 'var(--status-warning-soft)',
+                      border: '1px solid var(--status-warning)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <strong>
+                      Confirm {pendingPowerAction === 'sleep' ? 'Sleep PC' : pendingPowerAction === 'restart' ? 'Restart PC' : 'Shut Down PC'}?
+                    </strong>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="mc-btn-pill"
+                        style={{ background: 'var(--status-danger)', color: '#fff', border: 'none' }}
+                        onClick={async () => {
+                          const act = pendingPowerAction
+                          setPendingPowerAction(null)
+                          const res = await window.companionAPI?.powerAction?.(act)
+                          if (res?.message) setNotice(res.message)
+                        }}
+                      >
+                        Yes, proceed
+                      </button>
+                      <button
+                        type="button"
+                        className="mc-btn-pill"
+                        onClick={() => setPendingPowerAction(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </section>
 
               {/* Top 3-Panel Status Strip */}

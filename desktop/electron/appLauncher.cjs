@@ -11,8 +11,43 @@
  * - Honest verification: verifies actual process existence in Windows tasklist.
  */
 
-const { exec } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { exec, execFile } = require('child_process');
 const https = require('https');
+
+const PS_EXE = process.platform === 'win32'
+  ? `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  : 'powershell.exe';
+const WIN32_HELPER = path.join(__dirname, 'win32Helper.ps1');
+
+function runLauncherPs(scriptText, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    const tmp = path.join(os.tmpdir(), `omni_launch_${process.pid}_${Math.random().toString(16).slice(2)}.ps1`);
+    try {
+      fs.writeFileSync(tmp, '\uFEFF' + String(scriptText || ''), 'utf8');
+    } catch {
+      resolve({ ok: false, stdout: '' });
+      return;
+    }
+    const done = (ok, stdout) => {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+      resolve({ ok, stdout: (stdout || '').trim() });
+    };
+    try {
+      const child = execFile(
+        PS_EXE,
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', tmp],
+        { windowsHide: true, timeout: timeoutMs },
+        (err, stdout) => done(!err, stdout)
+      );
+      child.on('error', () => done(false, ''));
+    } catch {
+      done(false, '');
+    }
+  });
+}
 
 /**
  * Common Windows browser process names for truthful verification
@@ -723,13 +758,104 @@ async function launchApp(appId, options = {}) {
     // If query is requested for a hybrid app like Spotify with searchUrl
     if (options.query && appEntry.searchUrl) {
       if (appEntry.id === 'spotify') {
-        exec(`cmd.exe /c start spotify:search:${encodeURIComponent(options.query)}`, { windowsHide: true }, () => { });
-        const isNative = await waitForProcess(appEntry.processNames, 1500);
+        const songQuery = String(options.query).trim();
+        const qB64 = Buffer.from(songQuery, 'utf8').toString('base64');
+        const spotifyUri = `spotify:search:${encodeURIComponent(songQuery)}`;
+        const wantPlay = options.actionType === 'play';
+        const spotifyScript = `
+Add-Type -AssemblyName System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+. '${WIN32_HELPER.replace(/'/g, "''")}'
+$q = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${qB64}'))
+$p = Get-Process Spotify -ErrorAction SilentlyContinue
+$wasRunning = [bool]$p
+try { Start-Process '${spotifyUri.replace(/'/g, "''")}' } catch {}
+$waitMs = if ($wasRunning) { 900 } else { 2600 }
+Start-Sleep -Milliseconds $waitMs
+$h = [IntPtr]::Zero
+for ($i = 0; $i -lt 10; $i++) {
+  $h = [VertexWin32]::FindWindowByHints(@('Spotify'))
+  if ($h -ne [IntPtr]::Zero) { break }
+  Start-Sleep -Milliseconds 350
+}
+if ($h -eq [IntPtr]::Zero) {
+  Write-Output 'SPOTIFY_NOT_FOUND'
+  exit 0
+}
+[void][VertexWin32]::FocusHwnd($h)
+Start-Sleep -Milliseconds 250
+# Also search directly in Spotify's "What do you want to play?" box so an already-running instance always searches accurately
+try {
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+  $editCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+  $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+  $searchEl = $null
+  for ($i = 0; $i -lt $edits.Count; $i++) {
+    $nm = ($edits.Item($i).Current.Name -as [string])
+    if ($nm -and $nm -match 'play|search|artist|song') { $searchEl = $edits.Item($i); break }
+  }
+  if (-not $searchEl -and $edits.Count -gt 0) { $searchEl = $edits.Item(0) }
+  if ($searchEl) {
+    $r = $searchEl.Current.BoundingRectangle
+    if ($r.Width -gt 40 -and $r.Height -gt 10) {
+      [VertexWin32]::MouseClickAt([int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2), $false, $false)
+      Start-Sleep -Milliseconds 120
+      [VertexWin32]::SendCtrlKey(0x41)
+      Start-Sleep -Milliseconds 80
+      [System.Windows.Forms.Clipboard]::SetText($q)
+      Start-Sleep -Milliseconds 80
+      [VertexWin32]::SendCtrlKey(0x56)
+      Start-Sleep -Milliseconds 120
+      [VertexWin32]::PressEnter()
+    }
+  } else {
+    [VertexWin32]::SendCtrlKey(0x4B)
+    Start-Sleep -Milliseconds 150
+    [System.Windows.Forms.Clipboard]::SetText($q)
+    Start-Sleep -Milliseconds 80
+    [VertexWin32]::SendCtrlKey(0x56)
+    Start-Sleep -Milliseconds 100
+    [VertexWin32]::PressEnter()
+  }
+  if ($${wantPlay ? 'true' : 'false'}) {
+    Start-Sleep -Milliseconds 1400
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    for ($j = 0; $j -lt $btns.Count; $j++) {
+      $b = $btns.Item($j)
+      if ($b.Current.IsOffscreen) { continue }
+      $bn = ($b.Current.Name -as [string])
+      $br = $b.Current.BoundingRectangle
+      # Top result / song Play button sits inside the main content area (Y > 180)
+      if ($bn -and $bn -match '^Play\b' -and $br.Top -gt 180 -and $br.Width -gt 16) {
+        [VertexWin32]::MouseClickAt([int]($br.Left + $br.Width / 2), [int]($br.Top + $br.Height / 2), $false, $false)
+        Write-Output 'SPOTIFY_PLAYED'
+        break
+      }
+    }
+  }
+} catch {}
+Write-Output 'SPOTIFY_SEARCHED'
+`;
+        const spRes = await runLauncherPs(spotifyScript, 12000);
+        if (spRes.ok && spRes.stdout.includes('SPOTIFY_SEARCHED')) {
+          const played = spRes.stdout.includes('SPOTIFY_PLAYED');
+          return {
+            success: true,
+            verified: true,
+            displayName: `${appEntry.displayName}: "${songQuery}"`,
+            message: played
+              ? `Searched and started playing "${songQuery}" on Spotify.`
+              : `Searched "${songQuery}" in Spotify.`,
+            mode: 'real',
+          };
+        }
+        const isNative = await waitForProcess(appEntry.processNames, 1800);
         if (isNative) {
           return {
             success: true,
             verified: true,
-            displayName: `${appEntry.displayName}: "${options.query}"`,
+            displayName: `${appEntry.displayName}: "${songQuery}"`,
+            message: `Opened "${songQuery}" in Spotify.`,
             mode: 'real',
           };
         }

@@ -81,6 +81,8 @@ export interface DurationResolvedInfo {
 export interface CompanionAPI {
   openDashboard: () => Promise<boolean>;
   closeDashboard: () => Promise<boolean>;
+  minimizeDashboard?: () => Promise<boolean>;
+  powerAction?: (action: 'lock' | 'sleep' | 'restart' | 'shutdown') => Promise<{ ok: boolean; message?: string; error?: string }>;
   sleepAvatar: () => Promise<boolean>;
   wakeAvatar: () => Promise<boolean>;
   quitApp: () => Promise<void>;

@@ -1,10 +1,10 @@
 {
-  "version": "1.0.33",
+  "version": "1.0.34",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-12-28",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Transformed chat routing into a truly communicatable AI companion: natural small-talk & slang understanding ('who are you , what u do', 'hru', 'thx'), persistent user name & note memory, zero unwanted Google searches on conversational chat, and smart contextual quick-reply chips (no stale Notepad chips after chat replies)."
+  "releaseNotes": "Eliminated Windows Start Menu takeover over launched apps, added direct Spotify song search & auto-play via spotify:search + UI Automation search box & Play button click, and added full Dashboard controls (Minimize, Hide to Tray, Sleep/Wake Avatar, Lock PC, Sleep PC, Restart PC, Shut Down PC, Restart App, Close App) with safety confirmations."
 }

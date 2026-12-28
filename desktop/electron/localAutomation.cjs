@@ -1309,10 +1309,61 @@ if ($h -ne [IntPtr]::Zero) {
     return { success: true, displayName: 'Current Date', message: `Today is ${dStr}.` };
   }
 
-  // 3. Quick system lock
+  // 3. Quick system lock, sleep, restart, shutdown, & companion controls
   if (/^(?:lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows))$/.test(low)) {
     await runPowerShellEncodedSta('rundll32.exe user32.dll,LockWorkStation', 3000);
-    return { success: true, displayName: 'Lock Screen', message: 'Locked the Windows workstation.' };
+    return { success: true, isChat: true, displayName: 'Lock Screen', message: 'Locked the Windows workstation.' };
+  }
+  if (/^(?:sleep\s+(?:the\s+)?(?:pc|computer|laptop|system)|put\s+(?:the\s+)?(?:pc|computer)\s+to\s+sleep)$/.test(low)) {
+    setPendingConfirmation({
+      type: 'pc_sleep',
+      description: 'Put Windows PC to sleep',
+      run: async () => {
+        await runPowerShellEncodedSta('Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState([System.Windows.Forms.PowerState]::Suspend, $false, $false)', 4000);
+        return { success: true, isChat: true, displayName: 'PC Sleep', message: 'Putting PC to sleep.' };
+      },
+    });
+    return {
+      success: true,
+      requiresConfirmation: true,
+      displayName: 'Confirm Sleep PC',
+      message: 'Put this Windows PC to sleep? Reply "yes" to proceed or "no" to cancel.',
+    };
+  }
+  if (/^(?:(?:shut\s*down|power\s*off|turn\s*off|restart|reboot)\s+(?:the\s+)?(?:pc|computer|laptop|system))$/.test(low)) {
+    const isRestart = /restart|reboot/i.test(low);
+    setPendingConfirmation({
+      type: isRestart ? 'pc_restart' : 'pc_shutdown',
+      description: isRestart ? 'Restart Windows PC' : 'Shut down Windows PC',
+      run: async () => {
+        const { exec } = require('child_process');
+        exec(isRestart ? 'shutdown /r /t 5' : 'shutdown /s /t 5', { windowsHide: true }, () => {});
+        return { success: true, isChat: true, displayName: isRestart ? 'Restart PC' : 'Shut Down PC', message: isRestart ? 'Restarting Windows in 5 seconds.' : 'Shutting down Windows in 5 seconds.' };
+      },
+    });
+    return {
+      success: true,
+      requiresConfirmation: true,
+      displayName: isRestart ? 'Confirm Restart PC' : 'Confirm Shut Down PC',
+      message: `${isRestart ? 'Restart' : 'Shut down'} this Windows PC? Reply "yes" to proceed or "no" to cancel.`,
+    };
+  }
+  if (/^(?:(?:close|quit|exit)\s+(?:companion|omnicompanion|jm\s*vertex|yourself|this\s+app))$/.test(low)) {
+    setPendingConfirmation({
+      type: 'quit_app',
+      description: 'Close JM Vertex Companion app',
+      run: async () => {
+        const { app } = require('electron');
+        setTimeout(() => { try { app.isQuitting = true; app.quit(); } catch {} }, 400);
+        return { success: true, isChat: true, displayName: 'Close Companion', message: 'Closing JM Vertex AI Companion. Goodbye!' };
+      },
+    });
+    return {
+      success: true,
+      requiresConfirmation: true,
+      displayName: 'Confirm Close Companion',
+      message: 'Close the JM Vertex AI Companion completely? Reply "yes" to quit or "no" to stay open.',
+    };
   }
 
   // 4. Live Windows telemetry (Battery, RAM, CPU, Disk, IP, System Status)
@@ -2102,7 +2153,7 @@ async function executeSingleClause(clause, allowLlm = true) {
   if (searchOnMatch) {
     const query = searchOnMatch[1].trim();
     const svcInfo = resolveTargetInfo(searchOnMatch[2].trim());
-    const res = await launchApp(svcInfo.kind === 'window' ? searchOnMatch[2].trim() : svcInfo.id, { query });
+    const res = await launchApp(svcInfo.kind === 'window' ? searchOnMatch[2].trim() : svcInfo.id, { query, actionType: 'search' });
     return {
       success: res.success,
       displayName: res.displayName,
@@ -2117,7 +2168,7 @@ async function executeSingleClause(clause, allowLlm = true) {
   if (playMatch) {
     const rawQuery = playMatch[1].trim();
     const svc = (playMatch[2] || 'youtube').toLowerCase() === 'spotify' ? 'spotify' : 'youtube';
-    const res = await launchApp(svc, { query: rawQuery });
+    const res = await launchApp(svc, { query: rawQuery, actionType: 'play' });
     const isShorts = /\b(?:shorts|reels)\b/i.test(rawQuery);
     const durationWatch = durationSeconds > 0
       ? {
