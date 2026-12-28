@@ -1,10 +1,10 @@
 {
-  "version": "1.0.34",
+  "version": "1.0.35",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-12-28",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Eliminated Windows Start Menu takeover over launched apps, added direct Spotify song search & auto-play via spotify:search + UI Automation search box & Play button click, and added full Dashboard controls (Minimize, Hide to Tray, Sleep/Wake Avatar, Lock PC, Sleep PC, Restart PC, Shut Down PC, Restart App, Close App) with safety confirmations."
+  "releaseNotes": "Merged PR #21 (feature/frontend-doraemon by aimadhan2007-afk): added Doraemon 'sleeping' state with floating Zzz animations, glowing Sleep/Wake Up glassmorphic pill on the floating avatar, mic/TTS sleep silencing synced with Dashboard controls, and .venv gitignore, while preserving all v1.0.34 backend/Spotify/Notepad/OCR improvements."
 }

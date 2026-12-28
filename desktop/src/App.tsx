@@ -101,7 +101,7 @@ function toAnimState(
   isInTransit: boolean = false,
   isSpeaking: boolean = false
 ): AvatarAnimState {
-  if (isSleeping) return 'idle'
+  if (isSleeping) return 'sleeping'
   if (isVoiceRecording) return 'listening'
   // CRITICAL: Doraemon only plays the walking animation when he is physically in transit!
   if (isInTransit) return 'walking'
@@ -1187,6 +1187,7 @@ export default function App() {
 
   // ── Voice Input Handler ─────────────────────────────────────────────────────
   const handleToggleVoice = useCallback(async () => {
+    if (isSleeping) return
     if (messageInputRef.current) {
       messageInputRef.current.focus()
     }
@@ -1280,7 +1281,7 @@ export default function App() {
       setIsVoiceRecording(false)
       setAvatarState('Idle')
     }
-  }, [clearVoiceAutoEndTimer, handleLaunchApp, isVoiceRecording])
+  }, [clearVoiceAutoEndTimer, handleLaunchApp, isSleeping, isVoiceRecording])
 
   // ── Voice Testing & Diagnostic Helpers ──────────────────────────────────────
   const toggleMicTest = useCallback(async () => {
@@ -1407,15 +1408,32 @@ export default function App() {
     }
   }
 
-  function handleToggleFloatingChatbox() {
-    if (isSleeping) {
-      setIsSleeping(false)
-      if (window.companionAPI) {
-        window.companionAPI.wakeAvatar()
-        window.companionAPI.sendSyncState({ isSleeping: false })
+  function handleToggleSleep() {
+    const next = !isSleeping
+    setIsSleeping(next)
+
+    if (next) {
+      // Entering sleep: hide chatbox, silence mic/TTS, keep floating avatar visible and running tasks untouched
+      clearVoiceAutoEndTimer()
+      if (isVoiceRecording) {
+        try { voiceService.stopListening() } catch { /* ok */ }
+        setIsVoiceRecording(false)
+        setAudioLevel(0)
       }
-      return
+      ttsService.cancel()
+      if (isChatboxOpen) {
+        setIsChatboxOpen(false)
+        window.companionAPI?.setChatboxOpen?.(false)
+      }
+      window.companionAPI?.sendSyncState?.({ isSleeping: true, chatboxOpen: false })
+    } else {
+      // Waking up: restore idle animation; keep chatbox closed until user opens it
+      window.companionAPI?.sendSyncState?.({ isSleeping: false })
     }
+  }
+
+  function handleToggleFloatingChatbox() {
+    if (isSleeping) return
 
     const next = !isChatboxOpen
     setIsChatboxOpen(next)
@@ -1472,7 +1490,7 @@ export default function App() {
     ttsService.speakEmotion('greeting')
   }
 
-  const currentAvatarState = isSleeping ? 'Idle' : avatarState
+  const currentAvatarState = isSleeping ? 'Sleeping' : avatarState
   const animState = toAnimState(currentAvatarState, isSleeping, launchState, isVoiceRecording, isInTransit, isSpeaking)
 
   // ═════════════════════════════════════════════════════════════════════════════
@@ -1489,43 +1507,67 @@ export default function App() {
       >
         {!isChatboxOpen ? (
           // Compact Floating Doraemon
-          <div className="avatar-compact-stage" title="Click Doraemon to open Chatbox">
+          <div
+            className="avatar-compact-stage"
+            title={isSleeping ? 'Doraemon is sleeping — click Wake Up' : 'Click Doraemon to open Chatbox'}
+          >
             <div className="avatar-image-wrapper">
               <AvatarCharacter state={animState} size={AVATAR_CONFIG.characterWidth} facing={facing} />
             </div>
-            {!isSleeping && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
-                {updateInfo && updateInfo.updateAvailable && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
+              {!isSleeping && updateInfo && updateInfo.updateAvailable && (
+                <button
+                  type="button"
+                  className="avatar-hint-pill"
+                  style={{
+                    background: 'linear-gradient(135deg, #00E676, #00B4D8)',
+                    color: '#000',
+                    fontWeight: 700,
+                    boxShadow: '0 0 12px rgba(0, 230, 118, 0.7)',
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    if (window.companionAPI?.openDashboard) window.companionAPI.openDashboard()
+                  }}
+                  title={`New update v${updateInfo.remoteVersion} available! Click to open Mission Control`}
+                >
+                  ℹ️ Update v{updateInfo.remoteVersion}
+                </button>
+              )}
+              <div className="avatar-controls-row">
+                {!isSleeping && (
                   <button
                     type="button"
                     className="avatar-hint-pill"
-                    style={{
-                      background: 'linear-gradient(135deg, #00E676, #00B4D8)',
-                      color: '#000',
-                      fontWeight: 700,
-                      boxShadow: '0 0 12px rgba(0, 230, 118, 0.7)',
-                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation()
-                      if (window.companionAPI?.openDashboard) window.companionAPI.openDashboard()
+                      handleToggleFloatingChatbox()
                     }}
-                    title={`New update v${updateInfo.remoteVersion} available! Click to open Mission Control`}
                   >
-                    ℹ️ Update v{updateInfo.remoteVersion}
+                    ✦ Chat
                   </button>
                 )}
                 <button
                   type="button"
-                  className="avatar-hint-pill"
+                  className={`avatar-sleep-pill ${isSleeping ? 'is-sleeping' : ''}`}
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation()
-                    handleToggleFloatingChatbox()
+                    handleToggleSleep()
                   }}
+                  title={isSleeping ? 'Wake up Doraemon' : 'Put Doraemon to sleep'}
+                  aria-label={isSleeping ? 'Wake up Doraemon' : 'Put Doraemon to sleep'}
+                  aria-pressed={isSleeping}
                 >
-                  ✦ Click to chat
+                  <span className="avatar-sleep-pill-icon" aria-hidden="true">
+                    {isSleeping ? '☀️' : '🌙'}
+                  </span>
+                  <span>{isSleeping ? 'Wake Up' : 'Sleep'}</span>
                 </button>
               </div>
-            )}
+            </div>
           </div>
         ) : (
           // Expanded Avatar + Chatbox
@@ -1535,6 +1577,23 @@ export default function App() {
               <div className="avatar-image-wrapper">
                 <AvatarCharacter state={animState} size={AVATAR_CONFIG.characterWidth} facing="right" />
               </div>
+              <button
+                type="button"
+                className={`avatar-sleep-pill ${isSleeping ? 'is-sleeping' : ''}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  handleToggleSleep()
+                }}
+                title={isSleeping ? 'Wake up Doraemon' : 'Put Doraemon to sleep'}
+                aria-label={isSleeping ? 'Wake up Doraemon' : 'Put Doraemon to sleep'}
+                aria-pressed={isSleeping}
+              >
+                <span className="avatar-sleep-pill-icon" aria-hidden="true">
+                  {isSleeping ? '☀️' : '🌙'}
+                </span>
+                <span>{isSleeping ? 'Wake Up' : 'Sleep'}</span>
+              </button>
             </div>
 
             <div className="avatar-floating-chatbox">
@@ -1834,20 +1893,15 @@ export default function App() {
               <span className={`mc-mini-dot ${isSleeping ? 'sleeping' : ''}`} />
               <div className="mc-mini-info">
                 <strong>Doraemon Avatar</strong>
-                <span>{isSleeping ? 'Asleep (Hidden)' : 'Floating Active'}</span>
+                <span>{isSleeping ? 'Sleeping (Zzz)' : 'Floating Active'}</span>
               </div>
             </div>
             <button
               type="button"
               className="mc-mini-sleep-btn"
               onClick={() => {
-                const next = !isSleeping
-                setIsSleeping(next)
-                if (window.companionAPI) {
-                  if (next) window.companionAPI.sleepAvatar()
-                  else window.companionAPI.wakeAvatar()
-                  window.companionAPI.sendSyncState({ isSleeping: next })
-                }
+                if (isSleeping) window.companionAPI?.wakeAvatar?.()
+                handleToggleSleep()
               }}
             >
               {isSleeping ? 'Wake' : 'Sleep'}
@@ -2139,11 +2193,8 @@ export default function App() {
                     type="button"
                     className="mc-chip-btn"
                     onClick={() => {
-                      const next = !isSleeping
-                      setIsSleeping(next)
-                      if (next) window.companionAPI?.sleepAvatar?.()
-                      else window.companionAPI?.wakeAvatar?.()
-                      window.companionAPI?.sendSyncState({ isSleeping: next })
+                      if (isSleeping) window.companionAPI?.wakeAvatar?.()
+                      handleToggleSleep()
                     }}
                   >
                     <span>{isSleeping ? '☀️' : '🌙'}</span>

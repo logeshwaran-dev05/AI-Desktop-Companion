@@ -317,13 +317,92 @@
   background: radial-gradient(circle, rgba(248, 113, 113, 0.38) 0%, transparent 72%);
 }
 
+.avatar-state-sleeping .doraemon-ambient-aura {
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.32) 0%, rgba(99, 102, 241, 0.16) 55%, transparent 75%);
+  animation: doraemon-aura-pulse 4.8s ease-in-out infinite;
+}
+
+/* ── Sleeping Breathing & Floating Zzz Keyframes ─────────────────────────── */
+@keyframes doraemon-sleep-breathe {
+  0%, 100% {
+    transform: translateY(4px) rotate(-5deg) scale(1, 0.985);
+  }
+  50% {
+    transform: translateY(1px) rotate(-4deg) scale(1.018, 1.01);
+  }
+}
+
+@keyframes doraemon-sleep-z-float {
+  0% {
+    opacity: 0;
+    transform: translate(0, 8px) scale(0.7);
+  }
+  20% {
+    opacity: 0.95;
+  }
+  75% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(12px, -22px) scale(1.15);
+  }
+}
+
+.avatar-state-sleeping .doraemon-character-img {
+  animation: doraemon-sleep-breathe 4.4s ease-in-out infinite;
+  transition: transform 0.5s ease, filter 0.5s ease;
+}
+
+.doraemon-fx-sleeping {
+  position: absolute;
+  top: -8px;
+  right: 2px;
+  width: 34px;
+  height: 36px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.sleep-z {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  font-weight: 800;
+  font-family: ui-rounded, 'Segoe UI', system-ui, sans-serif;
+  color: #c4b5fd;
+  text-shadow: 0 0 8px rgba(139, 92, 246, 0.85), 0 2px 4px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  animation: doraemon-sleep-z-float 2.8s ease-in-out infinite;
+}
+
+.sleep-z-1 {
+  font-size: 11px;
+  left: 2px;
+  animation-delay: 0s;
+}
+
+.sleep-z-2 {
+  font-size: 14px;
+  left: 8px;
+  animation-delay: 0.9s;
+}
+
+.sleep-z-3 {
+  font-size: 17px;
+  left: 14px;
+  animation-delay: 1.8s;
+}
+
 /* ── Reduced Motion Override ─────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   .avatar-doraemon-wrap,
   .doraemon-ambient-aura,
   .doraemon-character-img,
   .doraemon-fx-running,
-  .doraemon-fx-success {
+  .doraemon-fx-success,
+  .doraemon-fx-sleeping,
+  .sleep-z {
     animation: none !important;
     transform: none !important;
   }
