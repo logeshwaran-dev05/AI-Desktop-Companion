@@ -1,4 +1,4 @@
-if (-not ([System.Management.Automation.PSTypeName]'VertexWin32').Type) {
+﻿if (-not ([System.Management.Automation.PSTypeName]'VertexWin32').Type) {
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
@@ -103,6 +103,7 @@ public class VertexWin32 {
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint WM_GETTEXTLENGTH = 0x000E;
     public const uint WM_CLOSE = 0x0010;
+    public const uint WM_PASTE = 0x0302;
     public const int SW_MAXIMIZE = 3;
     public const int SW_SHOW = 5;
     public const int SW_MINIMIZE = 6;
@@ -386,27 +387,42 @@ public class VertexWin32 {
     public static bool TypeUnicodeText(string text, int delayMs) {
         if (string.IsNullOrEmpty(text)) return false;
         int cbSize = Marshal.SizeOf(typeof(INPUT));
+        int waitAfter = delayMs > 0 ? delayMs : 18;
         foreach (char ch in text) {
             if (ch == '\r') continue;
             if (ch == '\n') {
                 PressEnter();
-                if (delayMs > 0) System.Threading.Thread.Sleep(delayMs);
+                System.Threading.Thread.Sleep(waitAfter);
                 continue;
             }
-            INPUT[] inputs = new INPUT[2];
-            inputs[0].type = INPUT_KEYBOARD;
-            inputs[0].u.ki.wVk = 0;
-            inputs[0].u.ki.wScan = (ushort)ch;
-            inputs[0].u.ki.dwFlags = KEYEVENTF_UNICODE;
-            inputs[1].type = INPUT_KEYBOARD;
-            inputs[1].u.ki.wVk = 0;
-            inputs[1].u.ki.wScan = (ushort)ch;
-            inputs[1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-            uint sent = SendInput(2, inputs, cbSize);
-            if (sent == 0) return false;
-            if (delayMs > 0) System.Threading.Thread.Sleep(delayMs);
+            INPUT[] down = new INPUT[1];
+            down[0].type = INPUT_KEYBOARD;
+            down[0].u.ki.wVk = 0;
+            down[0].u.ki.wScan = (ushort)ch;
+            down[0].u.ki.dwFlags = KEYEVENTF_UNICODE;
+            uint s1 = SendInput(1, down, cbSize);
+            if (s1 == 0) return false;
+            System.Threading.Thread.Sleep(6);
+
+            INPUT[] up = new INPUT[1];
+            up[0].type = INPUT_KEYBOARD;
+            up[0].u.ki.wVk = 0;
+            up[0].u.ki.wScan = (ushort)ch;
+            up[0].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            SendInput(1, up, cbSize);
+            System.Threading.Thread.Sleep(waitAfter);
         }
         return true;
+    }
+
+    public static bool PasteToEditorChild(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return false;
+        IntPtr ed = FindEditorChild(hWnd);
+        if (ed != IntPtr.Zero) {
+            SendMessage(ed, WM_PASTE, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }
+        return false;
     }
 
     public static bool VerifyEditorHasText(IntPtr hWnd) {
@@ -414,7 +430,7 @@ public class VertexWin32 {
         StringBuilder sbTitle = new StringBuilder(512);
         GetWindowText(hWnd, sbTitle, 512);
         string title = sbTitle.ToString().Trim();
-        if (title.StartsWith("*")) return true;
+        if (title.StartsWith("*") || title.StartsWith("•")) return true;
         IntPtr editor = FindEditorChild(hWnd);
         if (editor != IntPtr.Zero) {
             int len = (int)SendMessage(editor, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero);

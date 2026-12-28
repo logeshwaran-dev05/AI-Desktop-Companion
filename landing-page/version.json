@@ -1,10 +1,10 @@
 {
-  "version": "1.0.31",
+  "version": "1.0.32",
   "name": "JM Vertex AI Desktop Companion",
   "releaseDate": "2026-12-28",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Integrated Apache-2.0 capabilities adapted/inspired from OpenUltron: Windows WinRT screen OCR (ocr.ps1), UI Automation + OCR mouse click/scroll & tab reuse, password-field & risky-action confirmation gates, OWASP secret/OTP/Luhn-card redaction before cloud LLM calls, 20ms Windows 11 Notepad typing reliability, external-window exclusion, PC care commands, and THIRD_PARTY_NOTICES.md compliance."
+  "releaseNotes": "Fixed Windows 11 Notepad typing corruption via WM_PASTE + UIA TextPattern readback verification and split SendInput timing, fixed compound splitting for 'startup apps and top apps', added offline Calculator arithmetic ('do 1+1', 'calculate 12*30') and API-key explainer, and refined Mission Control UI following Anthropic's frontend-design skill."
 }

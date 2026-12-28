@@ -117,6 +117,7 @@ const ACTION_BREAK_VERBS = new Set([
   'open', 'launch', 'start', 'run', 'play', 'stream', 'search', 'find',
   'ask', 'tell', 'prompt', 'go', 'visit', 'navigate', 'press', 'hit',
   'copy', 'paste', 'message', 'send', 'close', 'type', 'write', 'enter',
+  'click', 'scroll', 'check', 'startup', 'top', 'clean', 'clear', 'calculate', 'solve', 'do', 'add', 'multiply', 'divide', 'subtract',
 ]);
 
 const DEFAULT_TYPED_SAMPLE =
@@ -531,12 +532,13 @@ async function pasteTextToTarget(targetInfo, text, options = {}) {
     .join(',');
 
   const strText = String(text || '');
-  const useDirectUnicode = !pasteExistingClipboard && strText.length > 0 && strText.length <= 200;
+  const isCalcTarget = Boolean(targetInfo && targetInfo.id === 'calculator');
   const isNotepadTarget = Boolean(targetInfo && targetInfo.id === 'notepad');
+  const useDirectUnicode = !pasteExistingClipboard && isCalcTarget && strText.length > 0 && strText.length <= 200;
   const textB64 = pasteExistingClipboard ? '' : toBase64Utf8(strText);
 
   const script = `
-Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Windows.Forms, UIAutomationClient, UIAutomationTypes
 ${WIN32_CSHARP_TYPE}
 $h = [IntPtr]::Zero
 $txt = ''
@@ -555,31 +557,55 @@ if ($h -ne [IntPtr]::Zero) {
   Start-Sleep -Milliseconds 150
 }`
 }
+$typed = $false
 ${
   pasteExistingClipboard
-    ? `$typed = $true\nStart-Sleep -Milliseconds 90\n[VertexWin32]::SendCtrlKey(0x56)`
-    : `$bytes = [System.Convert]::FromBase64String('${textB64}')\n$txt = [System.Text.Encoding]::UTF8.GetString($bytes)\n$typed = $false\n${
-        useDirectUnicode
-          ? `if ($txt.Length -gt 0) { $typed = [VertexWin32]::TypeUnicodeText($txt, 20) }\nif (-not $typed -and $txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56); $typed = $true }`
-          : `if ($txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56); $typed = $true }`
-      }`
-}
-${pressEnter ? 'Start-Sleep -Milliseconds 280\n[VertexWin32]::PressEnter()' : ''}
-${
-  isNotepadTarget
-    ? `Start-Sleep -Milliseconds 160
-if (-not $typed -and $h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
-  [void][VertexWin32]::FocusHwnd($h)
-  Start-Sleep -Milliseconds 160
-  if (-not '${pasteExistingClipboard ? '1' : ''}' -and $txt.Length -gt 0) {
-    [System.Windows.Forms.Clipboard]::SetText($txt)
-  }
+    ? `if ($h -ne [IntPtr]::Zero -and [VertexWin32]::PasteToEditorChild($h)) {
+  $typed = $true
+} else {
   Start-Sleep -Milliseconds 90
   [VertexWin32]::SendCtrlKey(0x56)
   $typed = $true
-  Start-Sleep -Milliseconds 160
+}`
+    : `$bytes = [System.Convert]::FromBase64String('${textB64}')
+$txt = [System.Text.Encoding]::UTF8.GetString($bytes)
+if ($txt.Length -gt 0) {
+  ${
+    useDirectUnicode
+      ? `$typed = [VertexWin32]::TypeUnicodeText($txt, 25)`
+      : `[System.Windows.Forms.Clipboard]::SetText($txt)
+  Start-Sleep -Milliseconds 90
+  if ($h -ne [IntPtr]::Zero -and [VertexWin32]::PasteToEditorChild($h)) {
+    $typed = $true
+  } else {
+    Start-Sleep -Milliseconds 70
+    [VertexWin32]::SendCtrlKey(0x56)
+    $typed = $true
+  }`
+  }
+}`
 }
-if (-not $typed -and $h -ne [IntPtr]::Zero -and -not [VertexWin32]::VerifyEditorHasText($h)) {
+${pressEnter ? 'Start-Sleep -Milliseconds 250\n[VertexWin32]::PressEnter()' : ''}
+${
+  isNotepadTarget
+    ? `Start-Sleep -Milliseconds 200
+$hasText = $false
+if ($h -ne [IntPtr]::Zero) {
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+    $tpCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsTextPatternAvailableProperty, $true)
+    $docs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tpCond)
+    for ($i = 0; $i -lt $docs.Count; $i++) {
+      try {
+        $pat = $docs.Item($i).GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+        $docStr = $pat.DocumentRange.GetText(-1)
+        if ($docStr -and (-not $txt -or $docStr.Contains($txt))) { $hasText = $true; break }
+      } catch {}
+    }
+  } catch {}
+  if (-not $hasText) { $hasText = [VertexWin32]::VerifyEditorHasText($h) }
+}
+if (-not $hasText -and -not $typed) {
   Write-Output 'NOT_TYPED'
   exit 0
 }`
@@ -896,7 +922,7 @@ Write-Output 'HOTKEY_OK'
  */
 function splitCompoundClauses(normalizedText) {
   const splitRegex =
-    /\s*(?:;|&&|\bthen\b|\bafter\s+that\b|\band\s+also\b|\bnext\b|,(?=\s*(?:and\s+)?(?:open|launch|start|run|play|stream|watch|scroll|search|find|ask|tell|prompt|type|write|enter|copy|paste|visit|go\s+to|navigate|close|minimize|maximize|mute|unmute|press|hit|take\s+(?:a\s+)?screenshot|screenshot|volume|pause|resume|next\s+(?:song|track|video)|check|lock|message|send)\b)|\band\s+(?=(?:open|launch|start|run|play|stream|watch|scroll|search|find|look\s+up|ask|tell|prompt|go\s+to|visit|navigate|copy|close|minimize|maximize|mute|unmute|press|hit|take\s+(?:a\s+)?screenshot|screenshot|volume|pause|resume|next\s+(?:song|track|video)|check|lock|message|send|notepad|calculator|chrome|edge|paint|vscode|youtube|spotify|whatsapp|gmail|mail|settings|task\s+manager)\b))/i;
+    /\s*(?:;|&&|\bthen\b|\bafter\s+that\b|\band\s+also\b|\bnext\b|,(?=\s*(?:and\s+)?(?:open|launch|start|run|play|stream|watch|scroll|search|find|ask|tell|prompt|type|write|enter|copy|paste|visit|go\s+to|navigate|close|minimize|maximize|mute|unmute|press|hit|click|take\s+(?:a\s+)?screenshot|screenshot|volume|brightness|startup\s+apps?|top\s+apps?|clean\s+temp|clear\s+temp|pause|resume|next\s+(?:song|track|video)|check|lock|message|send|do\s+[\d.(]|calculate|solve)\b)|\band\s+(?=(?:open|launch|start|run|play|stream|watch|scroll|search|find|look\s+up|ask|tell|prompt|go\s+to|visit|navigate|copy|close|minimize|maximize|mute|unmute|press|hit|click|double\s+click|right\s+click|take\s+(?:a\s+)?screenshot|screenshot|volume|brightness|startup\s+apps?|top\s+apps?|memory\s+(?:hogs|usage)|heavy\s+apps?|clean\s+temp|clear\s+temp|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|read\s+(?:my\s+|the\s+)?screen|pause|resume|next\s+(?:song|track|video)|check|lock|message|send|do\s+[\d.(]|calculate|solve|add\s+\d|subtract\s+\d|multiply\s+\d|divide\s+\d|notepad|calculator|chrome|edge|paint|vscode|youtube|spotify|whatsapp|gmail|mail|settings|task\s+manager)\b))/i;
 
   let rawParts = normalizedText
     .split(splitRegex)
@@ -975,9 +1001,129 @@ function isParallelLaunchClause(clause) {
     /^(?:https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(t);
 }
 
+function safeEvalArithmetic(expr) {
+  const clean = String(expr || '')
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/\s+/g, '');
+  if (!clean || !/^[\d.+\-*/()%^]+$/.test(clean) || !/\d/.test(clean)) return null;
+  let pos = 0;
+  function peek() { return clean[pos]; }
+  function consume() { return clean[pos++]; }
+  function parseExpr() {
+    let left = parseTerm();
+    while (peek() === '+' || peek() === '-') {
+      const op = consume();
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+  function parseTerm() {
+    let left = parsePower();
+    while (peek() === '*' || peek() === '/' || peek() === '%') {
+      const op = consume();
+      const right = parsePower();
+      if ((op === '/' || op === '%') && right === 0) throw new Error('Division by zero');
+      left = op === '*' ? left * right : op === '/' ? left / right : left % right;
+    }
+    return left;
+  }
+  function parsePower() {
+    const base = parseFactor();
+    if (peek() === '^') {
+      consume();
+      return Math.pow(base, parsePower());
+    }
+    return base;
+  }
+  function parseFactor() {
+    if (peek() === '+' || peek() === '-') {
+      const sign = consume();
+      return sign === '-' ? -parseFactor() : parseFactor();
+    }
+    if (peek() === '(') {
+      consume();
+      const val = parseExpr();
+      if (consume() !== ')') throw new Error('Unmatched parenthesis');
+      return val;
+    }
+    const start = pos;
+    let dots = 0;
+    while (pos < clean.length && ((clean[pos] >= '0' && clean[pos] <= '9') || clean[pos] === '.')) {
+      if (clean[pos] === '.') dots += 1;
+      pos += 1;
+    }
+    if (pos === start || dots > 1) throw new Error('Invalid number');
+    return Number(clean.slice(start, pos));
+  }
+  try {
+    const value = parseExpr();
+    if (pos !== clean.length || !Number.isFinite(value)) return null;
+    const rounded = Number.isInteger(value) ? value : Number(value.toPrecision(10));
+    return { expr: clean, value: rounded };
+  } catch {
+    return null;
+  }
+}
+
+function parseMathCommand(rawText) {
+  let s = String(rawText || '').trim().replace(/[?!.=]+$/g, '').trim();
+  if (!s) return null;
+  s = s
+    .replace(/^(?:(?:please|can you|could you)\s+)?(?:do|calculate|compute|solve|eval(?:uate)?|what(?:'s|\s+is))\s+/i, '')
+    .trim();
+  const wordOps = s
+    .replace(/^add\s+([\d.]+)\s+(?:and|with|to|\+)\s+([\d.]+)$/i, '$1+$2')
+    .replace(/^subtract\s+([\d.]+)\s+from\s+([\d.]+)$/i, '$2-$1')
+    .replace(/^multiply\s+([\d.]+)\s+(?:by|with|and)\s+([\d.]+)$/i, '$1*$2')
+    .replace(/^divide\s+([\d.]+)\s+by\s+([\d.]+)$/i, '$1/$2')
+    .replace(/\b(?:plus)\b/gi, '+')
+    .replace(/\b(?:minus)\b/gi, '-')
+    .replace(/\b(?:times|multiplied\s+by)\b/gi, '*')
+    .replace(/\b(?:divided\s+by)\b/gi, '/');
+  if (!/[+\-*/%^×÷]/.test(wordOps)) return null;
+  return safeEvalArithmetic(wordOps);
+}
+
 async function tryJarvisSystemOrChatClause(rawText) {
   const low = String(rawText || '').trim().replace(/[?!.]+$/g, '').toLowerCase();
   if (!low) return null;
+
+  // 0. API key explanation ("why u need api key", "do i need api key")
+  if (/(?:why\s+(?:do\s+you|u|we|does\s+it)?\s*need\s+(?:an?\s+)?api\s*key|what\s+is\s+(?:the\s+)?api\s*key\s+for|do\s+i\s+need\s+(?:an?\s+)?api\s*key)/i.test(low)) {
+    return {
+      success: true,
+      displayName: 'Offline Engine vs Optional API Key',
+      message:
+        'You do NOT need an API key for normal Windows automation (opening apps, typing in Notepad, Calculator math, clicking buttons, OCR screen reading, YouTube, folders, or system checks). An API key or free local Ollama is only needed if you want AI to invent original text (poems/emails offline) or answer open-ended general-knowledge questions.',
+    };
+  }
+
+  // 0.5 Safe Calculator & Math Engine ("do 1+1", "12 * 30", "add 12 and 30", "calculate ...")
+  const mathRes = parseMathCommand(rawText);
+  if (mathRes) {
+    // If Calculator is open or lastTarget was calculator, type it cleanly on screen too
+    const calcScript = `
+${WIN32_CSHARP_TYPE}
+$h = [VertexWin32]::FindWindowByHints(@('Calculator', 'CalculatorApp'))
+if ($h -ne [IntPtr]::Zero) {
+  [void][VertexWin32]::FocusHwnd($h)
+  Start-Sleep -Milliseconds 120
+  [VertexWin32]::SendKeyCombo(@([byte]0x1B))
+  Start-Sleep -Milliseconds 60
+  [void][VertexWin32]::TypeUnicodeText('${escapePsSingle(mathRes.expr + '=')}', 28)
+  Write-Output 'CALC_TYPED'
+}
+`;
+    const calcTyped = await runPowerShellEncodedSta(calcScript, 4500);
+    const onCalc = calcTyped.ok && calcTyped.stdout.includes('CALC_TYPED');
+    return {
+      success: true,
+      displayName: 'Calculator',
+      message: `${mathRes.expr} = ${mathRes.value}${onCalc ? ' (entered in Calculator)' : ''}`,
+    };
+  }
 
   // 1. Identity & greetings
   if (/^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening))$/.test(low)) {

@@ -841,6 +841,8 @@ export default function App() {
       (/^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?|startup\s+apps?|top\s+apps?|memory\s+(?:hogs|usage)|heavy\s+apps?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|what\s+(?:buttons?|controls?|elements?)\s+(?:are\s+)?on\s+(?:my\s+|the\s+)?screen|read\s+(?:my\s+|the\s+)?(?:screen|active\s+window|notepad|browser)|(?:yes|yeah|yep|confirm|go\s+ahead|do\s+it|proceed|no|nope|cancel|abort))[?.!]*$/i.test(
         typoPreCheck
       ) ||
+        /(?:why\s+(?:do\s+you|u|we|does\s+it)?\s*need\s+(?:an?\s+)?api\s*key|what\s+is\s+(?:the\s+)?api\s*key\s+for|do\s+i\s+need\s+(?:an?\s+)?api\s*key)/i.test(typoPreCheck) ||
+        /^(?:(?:please|can you|could you)\s+)?(?:do|calculate|compute|solve|eval(?:uate)?|what(?:'s|\s+is))?\s*[\d.]+\s*(?:[+\-*/%^×÷]|plus|minus|times|divided\s+by)\s*[\d.\s+\-*/()%^]+$|^(?:add|subtract|multiply|divide)\s+\d+/i.test(typoPreCheck) ||
         /^(?:(?:please|can you|could you)\s+)?(?:create|make|new|list|show|check|open|clean|clear)\s+(?:a\s+|the\s+|my\s+)?(?:folder|directory|dir|file|files|desktop|downloads?|documents?|pictures|temp(?:\s+files?)?|startup\s+apps?|(?:screen\s+)?(?:buttons?|controls?|elements?))\b/i.test(
           typoPreCheck
         ) ||
@@ -850,13 +852,13 @@ export default function App() {
 
     const shouldRunLocalFallback =
       !specificChoice &&
-      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|click|double\s+click|right\s+click|scroll|brightness|clean\s+temp|clear\s+temp|startup\s+apps?|top\s+apps?|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen|folder|cmd|powershell)\b|\b(?:close|minimize|maximize|paste\s+in|type\s+in)\s+(?:it|that)\b/i.test(typoPreCheck))
+      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|click|double\s+click|right\s+click|scroll|brightness|clean\s+temp|clear\s+temp|startup\s+apps?|top\s+apps?|calculate|solve|add\s+\d|multiply\s+\d|divide\s+\d|subtract\s+\d|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen|folder|cmd|powershell)\b|\b(?:close|minimize|maximize|paste\s+in|type\s+in)\s+(?:it|that)\b/i.test(typoPreCheck))
 
     const isHumanActivityCmd =
       !specificChoice &&
       (isMultiClause ||
         isJarvisQuery ||
-        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|click|double\s+click|right\s+click|brightness|clean\s+temp|clear\s+temp|startup\s+apps?|top\s+apps?|press|hit|close|minimize|maximize|mute|unmute|volume|screenshot|pause|next\s+track|previous\s+track|lock|create|make|list|run\s+cmd|powershell|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|click|double\s+click|right\s+click|brightness|clean\s+temp|clear\s+temp|startup\s+apps?|top\s+apps?|calculate|solve|add\s+\d|multiply\s+\d|divide\s+\d|subtract\s+\d|press|hit|close|minimize|maximize|mute|unmute|volume|screenshot|pause|next\s+track|previous\s+track|lock|create|make|list|run\s+cmd|powershell|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
           typoPreCheck
         ))
 
@@ -1835,7 +1837,7 @@ export default function App() {
             </button>
           </div>
 
-          <div className="mc-mode-toggle-row">
+            <div className="mc-mode-toggle-row">
             <span>Execution Mode</span>
             <button
               type="button"
@@ -1849,7 +1851,7 @@ export default function App() {
               }}
               title="Toggle Real Windows Execution vs Mock Simulation"
             >
-              {executionMode === 'real' ? 'REAL WINDOWS' : 'MOCK MODE'} ↔
+              {executionMode === 'real' ? 'Real Windows' : 'Simulation'}
             </button>
           </div>
         </div>
@@ -1861,18 +1863,19 @@ export default function App() {
         <header className="mc-topbar">
           <div>
             <h2 className="mc-greeting-title">
-              {activeTab === 'Mission Control' ? 'Mission Control Overview' : activeTab}
+              {activeTab === 'Mission Control' ? 'Command Studio' : activeTab}
             </h2>
             <p className="mc-greeting-sub">
               {activeTab === 'Mission Control'
-                ? 'Personalized AI Desktop Companion — Real Windows physical automation ready.'
+                ? 'Local Windows control, screen OCR, typing, and voice automation — no API key required.'
                 : NAV_ITEMS.find((n) => n.label === activeTab)?.desc}
             </p>
           </div>
 
           <div className="mc-topbar-actions">
-            <span className="mc-badge live">● ShellExecute: LIVE</span>
-            <span className="mc-badge">● STT: {voiceService.isRecognitionSupported() ? 'READY' : 'BRIDGE'}</span>
+            <span className="mc-badge live">
+              ● Live · {voiceService.isRecognitionSupported() ? 'Voice ready' : 'Windows bridge'}
+            </span>
             <button
               type="button"
               className="mc-btn-pill"
@@ -2025,24 +2028,87 @@ export default function App() {
           {/* ════ TAB 1: MISSION CONTROL ════ */}
           {activeTab === 'Mission Control' && (
             <div className="page-transition-wrap">
-              {/* Top 3-Card Summary Grid */}
+              {/* Primary Focal Command Studio Hero */}
+              <section className="mc-composer-section" aria-label="Command Studio">
+                <div className="mc-composer-headline">
+                  <h3>Run a Windows command or multi-step workflow</h3>
+                  <span>Works offline for apps, typing, OCR, UI clicking &amp; math</span>
+                </div>
+                <div className="mc-composer-box">
+                  <textarea
+                    ref={messageInputRef}
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault()
+                        sendMessage()
+                      }
+                    }}
+                    placeholder='Try "open notepad and type hello team", "do 12*30", "read screen", or "startup apps and top apps"…'
+                    rows={1}
+                    className="mc-composer-input"
+                  />
+                  <button
+                    type="button"
+                    className={`mc-mic-btn ${isVoiceRecording ? 'recording' : ''}`}
+                    onClick={handleToggleVoice}
+                    title={isVoiceRecording ? 'Stop Recording' : 'Start Voice Input'}
+                  >
+                    {isVoiceRecording ? '⏹' : '🎤'}
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-send-btn"
+                    onClick={sendMessage}
+                    disabled={!message.trim()}
+                    title="Run Command"
+                  >
+                    ↑
+                  </button>
+                </div>
+
+                <div className="mc-chips-row">
+                  <span className="mc-chip-label">Common tasks:</span>
+                  {[
+                    ['📝', 'Open Notepad and type hello team'],
+                    ['👁️', "What's on my screen"],
+                    ['🚀', 'Startup apps and top apps'],
+                    ['🔢', 'Calculate 12 * 30'],
+                    ['📁', 'Open File Explorer'],
+                    ['💻', 'Open VS Code'],
+                  ].map(([icon, label]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      className="mc-chip-btn"
+                      onClick={() => handleLaunchApp(label)}
+                    >
+                      <span>{icon}</span>
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* Top 3-Panel Status Strip */}
               <div className="mc-cards-grid">
                 {/* 1. Doraemon Avatar Representation */}
                 <div className="mc-card">
                   <div className="mc-card-header">
-                    <span className="mc-card-title">🤖 Doraemon Avatar</span>
+                    <span className="mc-card-title">Doraemon Companion</span>
                     <span className="mc-card-tag">{isSleeping ? 'Asleep' : 'Active'}</span>
                   </div>
                   <div className="mc-avatar-card-body">
                     <div className="mc-avatar-stage-preview">
-                      <AvatarCharacter state={animState} size={88} facing={facing} />
+                      <AvatarCharacter state={animState} size={84} facing={facing} />
                     </div>
                     <div className="mc-avatar-details">
-                      <span className="mc-avatar-state-badge">State: {currentAvatarState}</span>
-                      <span className="mc-avatar-meta">Facing: {facing}</span>
-                      <span className="mc-avatar-meta">Movement: {isInTransit ? 'Walking across desktop' : 'Stationary'}</span>
-                      <span className="mc-avatar-meta" style={{ fontSize: 10, color: 'var(--mc-accent-green)', fontWeight: 600 }}>
-                        Independent Transparent Window
+                      <span className="mc-avatar-state-badge">{currentAvatarState}</span>
+                      <span className="mc-avatar-meta">Facing {facing}</span>
+                      <span className="mc-avatar-meta">{isInTransit ? 'Moving across desktop' : 'Stationary'}</span>
+                      <span className="mc-avatar-meta" style={{ fontSize: 11, color: 'var(--status-success)', fontWeight: 600 }}>
+                        Floating overlay window
                       </span>
                     </div>
                   </div>
@@ -2051,24 +2117,24 @@ export default function App() {
                 {/* 2. Voice Interaction Indicator */}
                 <div className="mc-card">
                   <div className="mc-card-header">
-                    <span className="mc-card-title">🎙️ Voice Interaction</span>
+                    <span className="mc-card-title">Voice Input</span>
                     <span className={`mc-card-tag ${isVoiceRecording ? 'live' : ''}`}>
                       {isVoiceRecording ? 'Listening' : 'Idle'}
                     </span>
                   </div>
                   <div className="mc-voice-body">
                     <div className="mc-mic-level-row">
-                      <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--mc-text-muted)' }}>Mic Audio</span>
+                      <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--mc-text-muted)' }}>Mic level</span>
                       <div className="mc-level-track">
                         <div className="mc-level-bar" style={{ width: `${Math.min(100, Math.max(0, audioLevel))}%` }} />
                       </div>
-                      <span className="mc-level-value">{audioLevel}%</span>
+                      <span className="mc-level-value" style={{ fontVariantNumeric: 'tabular-nums' }}>{audioLevel}%</span>
                     </div>
                     <div className="mc-voice-transcript-preview">
                       {voiceTranscript ? (
                         <strong>"{voiceTranscript}"</strong>
                       ) : (
-                        <span>Current command / transcription preview will appear here...</span>
+                        <span>Spoken words appear here when listening.</span>
                       )}
                     </div>
                     <div style={{ display: 'flex', gap: 6, marginTop: 'auto' }}>
@@ -2098,31 +2164,31 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 3. Automation Engine & Permissions */}
+                {/* 3. Automation Engine & Privacy */}
                 <div className="mc-card">
                   <div className="mc-card-header">
-                    <span className="mc-card-title">⚡ Windows Automation</span>
+                    <span className="mc-card-title">Automation Engine</span>
                     <span className="mc-card-tag" style={{ background: 'var(--mc-accent-green-soft)', color: 'var(--mc-accent-green)' }}>
-                      Verified
+                      Local Ready
                     </span>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: 'var(--mc-text-muted)' }}>Process Launcher:</span>
-                      <strong>ShellExecute (Windows Native)</strong>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 9, fontSize: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ color: 'var(--mc-text-muted)' }}>Cost / API Key:</span>
+                      <strong>Free · No key required</strong>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: 'var(--mc-text-muted)' }}>Allowlisted Apps:</span>
-                      <strong>6 Applications</strong>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ color: 'var(--mc-text-muted)' }}>Screen Vision:</span>
+                      <strong>Windows UIA + WinRT OCR</strong>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: 'var(--mc-text-muted)' }}>Desktop Navigation:</span>
-                      <strong>Physical Movement Ready</strong>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ color: 'var(--mc-text-muted)' }}>Safety Guard:</span>
+                      <strong>Secret redaction + Confirm</strong>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <span style={{ color: 'var(--mc-text-muted)' }}>Mode:</span>
                       <strong style={{ color: executionMode === 'real' ? 'var(--mc-accent-green)' : 'var(--mc-accent-amber)' }}>
-                        {executionMode === 'real' ? 'Real Windows Execution' : 'Mock Simulation'}
+                        {executionMode === 'real' ? 'Real Windows' : 'Simulation'}
                       </strong>
                     </div>
                   </div>
@@ -2132,10 +2198,10 @@ export default function App() {
               {/* Task Execution Pipeline */}
               <section className="mc-pipeline-section">
                 <div className="mc-pipeline-header">
-                  <h2>Task Execution Pipeline</h2>
+                  <h2>Execution Progress</h2>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--mc-accent-blue)' }}>
-                      {liveProgress ? `${liveProgress.percent}%` : 'Idle'}
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--mc-accent-blue)', fontVariantNumeric: 'tabular-nums' }}>
+                      {liveProgress ? `${liveProgress.percent}%` : 'Ready'}
                     </span>
                     {launchState === 'launching' && (
                       <button
@@ -2181,73 +2247,13 @@ export default function App() {
                 {liveProgress && (
                   <div className="mc-pipeline-details">
                     <span>
-                      <strong>Stage:</strong> {liveProgress.currentStageId.replace(/_/g, ' ').toUpperCase()} —{' '}
-                      {liveProgress.stages.find((s) => s.id === liveProgress.currentStageId)?.detail || 'In progress…'}
+                      {liveProgress.stages.find((s) => s.id === liveProgress.currentStageId)?.detail || 'Working…'}
                     </span>
-                    <span style={{ color: 'var(--mc-text-subtle)' }}>
-                      Task ID: #{liveProgress.taskId.slice(-4)}
+                    <span style={{ color: 'var(--mc-text-subtle)', fontVariantNumeric: 'tabular-nums' }}>
+                      #{liveProgress.taskId.slice(-4)}
                     </span>
                   </div>
                 )}
-              </section>
-
-              {/* Command Composer */}
-              <section className="mc-composer-section">
-                <div className="mc-composer-box">
-                  <textarea
-                    ref={messageInputRef}
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault()
-                        sendMessage()
-                      }
-                    }}
-                    placeholder='Ask Doraemon or type a command like "Open Notepad" or "Open Calculator"…'
-                    rows={1}
-                    className="mc-composer-input"
-                  />
-                  <button
-                    type="button"
-                    className={`mc-mic-btn ${isVoiceRecording ? 'recording' : ''}`}
-                    onClick={handleToggleVoice}
-                    title={isVoiceRecording ? 'Stop Recording' : 'Start Voice Input'}
-                  >
-                    {isVoiceRecording ? '⏹' : '🎤'}
-                  </button>
-                  <button
-                    type="button"
-                    className="mc-send-btn"
-                    onClick={sendMessage}
-                    disabled={!message.trim()}
-                    title="Send Command"
-                  >
-                    ↑
-                  </button>
-                </div>
-
-                <div className="mc-chips-row">
-                  <span className="mc-chip-label">Quick Actions:</span>
-                  {[
-                    ['📝', 'Open Notepad'],
-                    ['🔢', 'Open Calculator'],
-                    ['📁', 'Open File Explorer'],
-                    ['🌐', 'Open Chrome'],
-                    ['💻', 'Open VS Code'],
-                    ['💬', 'Open WhatsApp'],
-                  ].map(([icon, label]) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className="mc-chip-btn"
-                      onClick={() => handleLaunchApp(label)}
-                    >
-                      <span>{icon}</span>
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
               </section>
 
               {/* Split lower grid: Current Task & Recent Activities */}

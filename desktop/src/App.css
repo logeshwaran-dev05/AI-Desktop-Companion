@@ -1,13 +1,12 @@
 :root {
-  font-family: "Segoe UI", Inter, system-ui, sans-serif;
-  color: #e8f0f8;
-  background: #080f19;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
-  color-scheme: dark;
   font-weight: 400;
 }
 
@@ -2785,18 +2784,39 @@ body.avatar-window-mode #root {
   color: var(--text-primary);
 }
 
-/* Command Composer */
+/* Focal Hero Command Studio */
 .mc-composer-section {
   background: var(--glass-bg-strong);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(145%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(145%);
-  border: 1px solid var(--glass-border);
-  border-radius: 18px;
-  padding: 16px 20px;
-  box-shadow: var(--shadow-glass), inset 0 1px 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--accent-primary-border);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: var(--shadow-md), inset 0 1px 0 var(--glass-highlight);
   display: flex;
   flex-direction: column;
+  gap: 14px;
+}
+
+.mc-composer-headline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mc-composer-headline h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.25px;
+  color: var(--text-primary);
+}
+
+.mc-composer-headline span {
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .mc-composer-box {
@@ -2804,9 +2824,9 @@ body.avatar-window-mode #root {
   align-items: center;
   gap: 10px;
   background: var(--bg-input);
-  border: 1px solid var(--glass-border);
-  border-radius: 14px;
-  padding: 6px 10px;
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 12px;
+  padding: 8px 12px;
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
@@ -2821,6 +2841,7 @@ body.avatar-window-mode #root {
   background: transparent;
   padding: 8px 6px;
   font-size: 14px;
+  max-width: 76ch;
   color: var(--text-primary) !important;
   outline: none;
   resize: none;
@@ -2834,21 +2855,21 @@ body.avatar-window-mode #root {
 .mc-mic-btn {
   width: 38px;
   height: 38px;
-  border-radius: 11px;
-  border: 1px solid var(--accent-primary-border);
-  background: var(--accent-primary-soft);
+  border-radius: 10px;
+  border: 1px solid var(--glass-border-strong);
+  background: var(--bg-subtle);
   color: var(--text-primary);
   font-size: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: all 0.16s ease;
 }
 
 .mc-mic-btn:hover {
-  background: var(--accent-peach-deep);
-  transform: translateY(-1px);
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
 }
 
 .mc-mic-btn.recording {
@@ -2861,9 +2882,9 @@ body.avatar-window-mode #root {
 .mc-send-btn {
   width: 38px;
   height: 38px;
-  border-radius: 11px;
+  border-radius: 10px;
   border: none;
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
+  background: var(--accent-primary);
   color: var(--text-on-accent);
   font-size: 16px;
   font-weight: 700;
@@ -2872,7 +2893,7 @@ body.avatar-window-mode #root {
   justify-content: center;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
-  transition: all 0.18s ease;
+  transition: background-color 0.16s ease, transform 0.16s ease;
 }
 
 .mc-send-btn:hover:not(:disabled) {
