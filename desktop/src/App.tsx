@@ -818,7 +818,7 @@ export default function App() {
       .replace(/\b(?:adn|nad|abd)\b/gi, 'and')
       .replace(/\b(?:thne|tehn)\b/gi, 'then')
       .replace(/\b(?:opne|opn|oepn|opem)\b/gi, 'open')
-      .replace(/\b(?:tpye|teyp|teype|tyep|typr)\b/gi, 'type')
+      .replace(/\b(?:tpye|teyp|teype|tyep|typr|typ|tyo)\b/gi, 'type')
       .replace(/\b(?:wirte|wriet|wtire)\b/gi, 'write')
       .replace(/\b(?:serch|saerch|seach)\b/gi, 'search')
       .replace(/\b(?:paly|plya)\b/gi, 'play')
@@ -838,10 +838,10 @@ export default function App() {
 
     const isJarvisQuery =
       !specificChoice &&
-      (/^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows))[?.!]*$/i.test(
+      (/^(?:hi|hello|hey(?:\s+(?:jarvis|doraemon|companion|there))?|good\s+(?:morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help|capabilities|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?(?:time|date|day)|what\s+time\s+is\s+it|today'?s\s+date|(?:check\s+|show\s+|get\s+|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?)?(?:battery(?:\s+(?:level|status|percent(?:age)?))?|power\s+status|system\s+(?:status|health|info)|pc\s+status|cpu|ram|memory|disk(?:\s+space)?|storage|ip(?:\s+address)?|network(?:\s+status)?|startup\s+apps?|top\s+apps?|memory\s+(?:hogs|usage)|heavy\s+apps?)|lock\s+(?:the\s+)?(?:screen|pc|computer|workstation|windows)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|what\s+(?:buttons?|controls?|elements?)\s+(?:are\s+)?on\s+(?:my\s+|the\s+)?screen|read\s+(?:my\s+|the\s+)?(?:screen|active\s+window|notepad|browser)|(?:yes|yeah|yep|confirm|go\s+ahead|do\s+it|proceed|no|nope|cancel|abort))[?.!]*$/i.test(
         typoPreCheck
       ) ||
-        /^(?:(?:please|can you|could you)\s+)?(?:create|make|new|list|show|check|open)\s+(?:a\s+|the\s+|my\s+)?(?:folder|directory|dir|file|files|desktop|downloads?|documents?|pictures)\b/i.test(
+        /^(?:(?:please|can you|could you)\s+)?(?:create|make|new|list|show|check|open|clean|clear)\s+(?:a\s+|the\s+|my\s+)?(?:folder|directory|dir|file|files|desktop|downloads?|documents?|pictures|temp(?:\s+files?)?|startup\s+apps?|(?:screen\s+)?(?:buttons?|controls?|elements?))\b/i.test(
           typoPreCheck
         ) ||
         /^(?:(?:please|can you|could you)\s+)?(?:run\s+(?:cmd|command|shell|terminal)|cmd|powershell)\s*:?\s+.+$/i.test(typoPreCheck) ||
@@ -850,13 +850,13 @@ export default function App() {
 
     const shouldRunLocalFallback =
       !specificChoice &&
-      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen|folder|cmd|powershell)\b|\b(?:close|minimize|maximize|paste\s+in|type\s+in)\s+(?:it|that)\b/i.test(typoPreCheck))
+      (isMultiClause || isJarvisQuery || /\b(?:type|write|enter|ask|tell|prompt|copy|paste|click|double\s+click|right\s+click|scroll|brightness|clean\s+temp|clear\s+temp|startup\s+apps?|top\s+apps?|go\s+to|visit|navigate|close|minimize|maximize|mute|unmute|volume|screenshot|press|hit|pause|next\s+track|previous\s+track|gpt|chatgpt|gemini|claude|gmail|battery|system\s+status|lock\s+screen|folder|cmd|powershell)\b|\b(?:close|minimize|maximize|paste\s+in|type\s+in)\s+(?:it|that)\b/i.test(typoPreCheck))
 
     const isHumanActivityCmd =
       !specificChoice &&
       (isMultiClause ||
         isJarvisQuery ||
-        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|press|hit|close|minimize|maximize|mute|unmute|volume|screenshot|pause|next\s+track|previous\s+track|lock|create|make|list|run\s+cmd|powershell|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
+        /\b(type|write|enter|ask|tell|prompt|download|loop\s+download|batch\s+download|copy|paste|click|double\s+click|right\s+click|brightness|clean\s+temp|clear\s+temp|startup\s+apps?|top\s+apps?|press|hit|close|minimize|maximize|mute|unmute|volume|screenshot|pause|next\s+track|previous\s+track|lock|create|make|list|run\s+cmd|powershell|message|e-?mail|mail|go\s+to|visit|navigate|compose|draft)\b|\bfor\s+(?:\d+|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty)\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\b(?:yt\s*shorts|youtube\s*shorts|yt\s*reels|youtube\s*reels|reels|scroll)\b|^[\w.+-]+@[\w-]+\.[\w.-]+$/i.test(
           typoPreCheck
         ))
 

@@ -75,10 +75,12 @@ public class VertexWin32 {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT Point);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentProcessId();
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
@@ -91,6 +93,12 @@ public class VertexWin32 {
     public const uint KEYEVENTF_UNICODE = 0x0004;
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    public const uint MOUSEEVENTF_WHEEL = 0x0800;
+    public const uint MOUSEEVENTF_HWHEEL = 0x1000;
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TOOLWINDOW = 0x0080;
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint WM_GETTEXTLENGTH = 0x000E;
@@ -116,6 +124,47 @@ public class VertexWin32 {
             return true;
         }, IntPtr.Zero);
         return editor;
+    }
+
+    public static bool IsOwnCompanionWindow(IntPtr hWnd, string titleLower) {
+        if (hWnd == IntPtr.Zero) return true;
+        if (titleLower.Contains("omnicompanion") || titleLower.Contains("jm vertex")) return true;
+        uint pid = 0;
+        GetWindowThreadProcessId(hWnd, out pid);
+        if (pid == GetCurrentProcessId()) return true;
+        try {
+            var p = System.Diagnostics.Process.GetProcessById((int)pid);
+            string pname = p.ProcessName.ToLowerInvariant();
+            if (pname == "electron" && (titleLower.Contains("companion") || titleLower.Contains("vertex"))) return true;
+        } catch {}
+        return false;
+    }
+
+    public static IntPtr GetFrontExternalHwnd() {
+        IntPtr fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero && IsWindowVisible(fg)) {
+            StringBuilder sb = new StringBuilder(512);
+            GetWindowText(fg, sb, 512);
+            string tLow = sb.ToString().ToLowerInvariant();
+            int ex = GetWindowLong(fg, GWL_EXSTYLE);
+            if (!string.IsNullOrWhiteSpace(tLow) && (ex & WS_EX_TOOLWINDOW) == 0 && !IsOwnCompanionWindow(fg, tLow)) {
+                return fg;
+            }
+        }
+        IntPtr picked = IntPtr.Zero;
+        EnumWindows((hWnd, lParam) => {
+            if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+            if ((GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return true;
+            StringBuilder sb = new StringBuilder(512);
+            GetWindowText(hWnd, sb, 512);
+            string t = sb.ToString();
+            if (string.IsNullOrWhiteSpace(t)) return true;
+            string tLow = t.ToLowerInvariant();
+            if (IsOwnCompanionWindow(hWnd, tLow)) return true;
+            picked = hWnd;
+            return false;
+        }, IntPtr.Zero);
+        return picked != IntPtr.Zero ? picked : fg;
     }
 
     public static IntPtr FindWindowByHints(string[] hints) {
@@ -152,7 +201,7 @@ public class VertexWin32 {
                 StringBuilder sbTitle = new StringBuilder(512);
                 GetWindowText(hWnd, sbTitle, 512);
                 string tLow = sbTitle.ToString().ToLowerInvariant();
-                if (tLow.Contains("omnicompanion") || tLow.Contains("jm vertex")) return true;
+                if (IsOwnCompanionWindow(hWnd, tLow)) return true;
                 if (sbClass.ToString().Equals("Notepad", StringComparison.OrdinalIgnoreCase) || tLow.Contains("notepad")) {
                     found = hWnd;
                     return false;
@@ -162,21 +211,33 @@ public class VertexWin32 {
             return found;
         }
 
+        // Ranked search: prefer real process/exact title matches over partial browser tab titles
+        int bestRank = 0;
+        IntPtr fg = GetForegroundWindow();
         EnumWindows((hWnd, lParam) => {
             if (!IsWindowVisible(hWnd)) return true;
+            if ((GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return true;
             StringBuilder sbTitle = new StringBuilder(512);
             GetWindowText(hWnd, sbTitle, 512);
             string title = sbTitle.ToString();
             if (string.IsNullOrWhiteSpace(title)) return true;
             string tLow = title.ToLowerInvariant();
-            if (tLow.Contains("omnicompanion") || tLow.Contains("jm vertex")) return true;
+            if (IsOwnCompanionWindow(hWnd, tLow)) return true;
+
+            string exe = "";
+            uint pid = 0;
+            GetWindowThreadProcessId(hWnd, out pid);
+            try { exe = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch {}
 
             foreach (string h in hints) {
                 if (string.IsNullOrWhiteSpace(h)) continue;
                 string hl = h.Trim().ToLowerInvariant();
-                if (tLow.Contains(hl)) {
+                bool exeHit = !string.IsNullOrEmpty(exe) && (exe == hl || exe.Contains(hl));
+                bool titleHit = tLow.Contains(hl);
+                int rank = (exeHit && titleHit) ? 4 : (tLow == hl ? 3 : (exeHit ? 2 : (titleHit ? 1 : 0)));
+                if (rank > bestRank || (rank > 0 && rank == bestRank && hWnd == fg)) {
+                    bestRank = rank;
                     found = hWnd;
-                    return false;
                 }
             }
             return true;
@@ -250,7 +311,37 @@ public class VertexWin32 {
                 }
             }
         }
+        if (GetForegroundWindow() != hWnd) {
+            // Alt-tap unlock fallback when Windows blocks background SetForegroundWindow
+            keybd_event(0x12, 0, 0, UIntPtr.Zero);
+            keybd_event(0x12, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            SetForegroundWindow(hWnd);
+            System.Threading.Thread.Sleep(120);
+        }
         return GetForegroundWindow() == hWnd;
+    }
+
+    public static void MouseClickAt(int x, int y, bool dbl, bool right) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(45);
+        uint down = right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
+        uint up = right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
+        int clicks = (!right && dbl) ? 2 : 1;
+        for (int i = 0; i < clicks; i++) {
+            mouse_event(down, 0, 0, 0, UIntPtr.Zero);
+            mouse_event(up, 0, 0, 0, UIntPtr.Zero);
+            System.Threading.Thread.Sleep(45);
+        }
+    }
+
+    public static void MouseScrollAt(int x, int y, int delta, int steps, bool horizontal) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(45);
+        uint flag = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
+        for (int i = 0; i < steps; i++) {
+            mouse_event(flag, 0, 0, delta, UIntPtr.Zero);
+            System.Threading.Thread.Sleep(45);
+        }
     }
 
     public static void SendCtrlKey(byte vk) {

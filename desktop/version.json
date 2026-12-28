@@ -1,10 +1,10 @@
 {
-  "version": "1.0.30",
+  "version": "1.0.31",
   "name": "JM Vertex AI Desktop Companion",
-  "releaseDate": "2026-12-16",
+  "releaseDate": "2026-12-28",
   "downloadUrl": "https://raw.githubusercontent.com/logeshwaran-dev05/AI-Desktop-Companion/main/landing-page/downloads/payload.zip",
   "fallbackDownloadUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/payload.zip",
   "setupExeUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/downloads/JM-Vertex-AI-Companion-Setup.exe",
   "fallbackWebUrl": "https://logeshwaran-dev05.github.io/AI-Desktop-Companion/",
-  "releaseNotes": "Fixed startDesktopTask ReferenceError on isExplorerApp, eliminated PowerShell ENAMETOOLONG/EPERM spawn failures via temp-file STA runner, prevented double-typing on Windows 11 Notepad, and surfaced local automation errors accurately instead of masking them with Python port-8000 errors."
+  "releaseNotes": "Integrated Apache-2.0 capabilities adapted/inspired from OpenUltron: Windows WinRT screen OCR (ocr.ps1), UI Automation + OCR mouse click/scroll & tab reuse, password-field & risky-action confirmation gates, OWASP secret/OTP/Luhn-card redaction before cloud LLM calls, 20ms Windows 11 Notepad typing reliability, external-window exclusion, PC care commands, and THIRD_PARTY_NOTICES.md compliance."
 }

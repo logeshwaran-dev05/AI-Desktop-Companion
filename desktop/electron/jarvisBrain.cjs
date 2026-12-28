@@ -74,6 +74,95 @@ function setJarvisConfig(patch = {}) {
   return next;
 }
 
+/**
+ * Redacts API keys, private keys, JWTs, OTPs, Luhn-verified card numbers,
+ * and password/cookie/auth tokens before external LLM calls or logging.
+ * Adapted from OpenUltron ultron_safety.py (Apache License 2.0).
+ */
+function luhnCheck(digits) {
+  let total = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let d = Number(digits[i]);
+    if (alt) {
+      d = d * 2 > 9 ? d * 2 - 9 : d * 2;
+    }
+    total += d;
+    alt = !alt;
+  }
+  return total % 10 === 0;
+}
+
+function redactSensitiveText(input) {
+  let out = String(input ?? '');
+  if (!out) return '';
+
+  // 1. Private keys, provider tokens, GitHub/AWS/Google/Slack/Telegram/JWT tokens
+  out = out
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[hidden]')
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}/g, '[hidden]')
+    .replace(/\bnvapi-[A-Za-z0-9_-]{20,}/g, '[hidden]')
+    .replace(/\brm-[A-Za-z0-9_-]{16,}/g, '[hidden]')
+    .replace(/\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/g, '[hidden]')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[hidden]')
+    .replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, '[hidden]')
+    .replace(/\bxox[abpr]-[A-Za-z0-9-]{10,}/g, '[hidden]')
+    .replace(/\b\d{8,10}:AA[A-Za-z0-9_-]{30,}/g, '[hidden]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[hidden]');
+
+  // 2. Labelled secrets & OTPs
+  out = out
+    .replace(/\b(password|passcode|passwd|pwd|pin|cvv|cvc|secret|api[ _-]?key|access[ _-]?token|auth[ _-]?token)(\s*(?:is|:|=|-)\s*)([^\s&"']+)/gi, '$1$2[hidden]')
+    .replace(/\b(otp|one[- ]time|verification|security|login|sign[- ]?in|confirmation)(\s+(?:code|pin|number)?\s*(?:is|:|=)?\s*)(\d{4,8})\b/gi, '$1$2[hidden]');
+
+  // 3. Headers, JSON secret fields, URL secret query parameters
+  out = out
+    .replace(/^([ \t]*(?:set-)?cookie[ \t]*:[ \t]*).*$/gim, '$1[hidden]')
+    .replace(/^([ \t]*authorization[ \t]*:[ \t]*)(.+)$/gim, '$1[hidden]')
+    .replace(/(\bBearer[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[hidden]')
+    .replace(/(\"[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?id|secret|password|passwd|cookie|token|authorization)\"\s*:\s*\")((?:\\.|[^"\\]){4,})(\")/gi, '$1[hidden]$3')
+    .replace(/([?&](?:access_token|refresh_token|id_token|api_key|apikey|key|token|password|passwd|secret|session|sessionid|auth|authorization|cookie)=)([^&#\s]+)/gi, '$1[hidden]');
+
+  // 4. Luhn-validated payment card numbers (13-19 digits with optional spaces/dashes)
+  out = out.replace(/\b(?:\d[ -]?){12,18}\d\b/g, (m) => {
+    const digits = m.replace(/\D/g, '');
+    return digits.length >= 13 && digits.length <= 19 && luhnCheck(digits) ? '[hidden]' : m;
+  });
+
+  return out;
+}
+
+const RISKY_ACTION_RX = /\b(delete|remove|erase|format|uninstall|send|post|publish|submit|buy|pay|purchase|order|transfer|empty\s+recycle|reset|sign\s*out|log\s*out|shut\s*down|restart|turn\s+off|clear\s+temp|clean\s+temp)\b/i;
+const RISKY_HOTKEYS = new Set(['alt+f4', 'ctrl+w', 'ctrl+shift+w', 'shift+delete', 'ctrl+shift+delete', 'ctrl+alt+delete', 'win+l']);
+
+function isRiskyUiOrOsAction(label, combo = '') {
+  if (combo) {
+    const norm = combo.toLowerCase().replace(/\bcontrol\b/g, 'ctrl').replace(/\bdel\b/g, 'delete').replace(/\s+/g, '');
+    if (RISKY_HOTKEYS.has(norm)) return true;
+  }
+  return RISKY_ACTION_RX.test(String(label || ''));
+}
+
+let pendingConfirmation = null;
+const PENDING_TTL_MS = 120 * 1000;
+
+function setPendingConfirmation(item) {
+  pendingConfirmation = item ? { ...item, ts: Date.now() } : null;
+}
+
+function getPendingConfirmation() {
+  if (!pendingConfirmation) return null;
+  if (Date.now() - pendingConfirmation.ts > PENDING_TTL_MS) {
+    pendingConfirmation = null;
+    return null;
+  }
+  return pendingConfirmation;
+}
+
+function clearPendingConfirmation() {
+  pendingConfirmation = null;
+}
+
 function isDangerousShellCommand(cmd) {
   const s = String(cmd || '').trim();
   if (!s) return true;
@@ -250,6 +339,93 @@ async function tryBuiltInOsAndCmdTask(rawText, launchApp) {
     };
   }
 
+  // 7. Instant PC Care: Startup apps, Top memory apps, Clean temp (>24h), Brightness & Volume %
+  if (/^(?:(?:list|show|check|what\s+are)\s+(?:my\s+)?)?startup\s+apps?$/i.test(text)) {
+    const res = await runSafeCmd(
+      'powershell.exe -NoProfile -Command "Get-CimInstance Win32_StartupCommand | Select-Object -First 15 -ExpandProperty Name"',
+      6000
+    );
+    const items = (res.output || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    return {
+      success: true,
+      displayName: 'Startup Apps',
+      message: items.length
+        ? `Startup apps (${items.length}): ${items.join(', ')}`
+        : 'No startup apps reported.',
+    };
+  }
+
+  if (/^(?:top\s+apps?|memory\s+(?:hogs|usage)|heavy\s+apps?|which\s+apps?\s+are\s+using\s+ram)$/i.test(text)) {
+    const res = await runSafeCmd(
+      'powershell.exe -NoProfile -Command "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 6 | ForEach-Object { \\"$($_.ProcessName) ($([math]::Round($_.WorkingSet64/1MB)) MB)\\" }"',
+      6000
+    );
+    const lines = (res.output || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    return {
+      success: Boolean(lines.length),
+      displayName: 'Top Memory Apps',
+      message: lines.length ? `Top RAM processes: ${lines.join(', ')}` : 'Could not query running processes.',
+    };
+  }
+
+  if (/^(?:(?:clean|clear|free|delete)\s+(?:my\s+)?temp(?:\s+files?)?)$/i.test(text)) {
+    const scan = await runSafeCmd(
+      'powershell.exe -NoProfile -Command "$cut=(Get-Date).AddDays(-1); $f=Get-ChildItem $env:TEMP -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $cut }; $mb=[math]::Round(($f|Measure-Object Length -Sum).Sum/1MB,1); Write-Output \\"$($f.Count)|$mb\\""',
+      7000
+    );
+    const [cntStr, mbStr] = (scan.output || '0|0').split('|');
+    const count = Number(cntStr) || 0;
+    const mb = Number(mbStr) || 0;
+    if (count === 0) {
+      return { success: true, displayName: 'Temp Cleanup', message: 'Your temp folder is already clean (0 stale files older than 24 hours).' };
+    }
+    setPendingConfirmation({
+      type: 'clean_temp',
+      description: `Delete ${count} temp files older than 24h (~${mb} MB)`,
+      run: async () => {
+        await runSafeCmd(
+          'powershell.exe -NoProfile -Command "$cut=(Get-Date).AddDays(-1); Get-ChildItem $env:TEMP -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $cut } | Remove-Item -Force -ErrorAction SilentlyContinue"',
+          10000
+        );
+        return {
+          success: true,
+          displayName: 'Temp Cleanup',
+          message: `Cleaned stale temp files older than 24 hours (~${mb} MB freed).`,
+        };
+      },
+    });
+    return {
+      success: true,
+      requiresConfirmation: true,
+      displayName: 'Confirm Temp Cleanup',
+      message: `Found ${count} temp files older than 24 hours (~${mb} MB). Reply "yes" to delete them or "no" to cancel.`,
+    };
+  }
+
+  const brightMatch = text.match(/^(?:set\s+)?brightness(?:\s+to)?\s+(\d{1,3})%?$/i)
+    || text.match(/^(brightness\s+up|increase\s+brightness|brightness\s+down|decrease\s+brightness|lower\s+brightness)$/i);
+  if (brightMatch) {
+    let targetScript = '';
+    let label = '';
+    if (/^\d+$/.test(brightMatch[1])) {
+      const pct = Math.max(0, Math.min(100, Number(brightMatch[1])));
+      label = `Set brightness to ${pct}%`;
+      targetScript = `(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue).WmiSetBrightness(1,${pct})`;
+    } else {
+      const up = /up|increase/i.test(text);
+      label = up ? 'Increased brightness' : 'Decreased brightness';
+      const delta = up ? 15 : -15;
+      targetScript = `$b=(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness -ErrorAction SilentlyContinue).CurrentBrightness; if($null -ne $b){ $n=[math]::Max(0,[math]::Min(100,$b+(${delta}))); (Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,$n) }`;
+    }
+    const r = await runSafeCmd(`powershell.exe -NoProfile -Command "${targetScript}"`, 5000);
+    return {
+      success: r.ok,
+      displayName: 'Display Brightness',
+      message: r.ok ? `${label}.` : 'Hardware brightness control is unavailable on this monitor.',
+      error: r.ok ? undefined : 'Hardware brightness control is unavailable on this monitor.',
+    };
+  }
+
   // Suppress unused warning when caller passes launchApp
   void launchApp;
   return null;
@@ -333,7 +509,8 @@ const JARVIS_SYSTEM_PROMPT = [
   '    - "play <song/video> on youtube"',
   '    - "copy from <src> and paste at <dest>"',
   '    - "create folder <name> on <desktop|downloads|documents>"',
-  '    - "press <hotkey>" / "close <app>" / "minimize <app>" / "maximize <app>"',
+  '    - "press <hotkey>" / "click <button or control>" / "scroll <up|down>" / "close <app>" / "minimize <app>" / "maximize <app>"',
+  '    - "what\'s on my screen" / "what buttons are on screen" / "startup apps" / "top apps"',
   '    - "run cmd <safe read-only windows command>"',
   'If the user only asks a question (no OS action requested), set "mode": "answer", "actions": [], and answer concisely in "reply".',
   'Respond ONLY with valid JSON.',
@@ -346,14 +523,16 @@ const JARVIS_SYSTEM_PROMPT = [
 async function planWithJarvisLLM(userText, history = []) {
   const cfg = getJarvisConfig();
   const ollamaModel = await detectOllamaModel(cfg);
+  const usingExternalApi = !ollamaModel && Boolean(cfg.apiKey);
+  const scrub = (s) => (usingExternalApi ? redactSensitiveText(s) : String(s || ''));
   const recentHistory = Array.isArray(history) ? history.slice(-4) : [];
   const chatMessages = [
     { role: 'system', content: JARVIS_SYSTEM_PROMPT },
     ...recentHistory.flatMap((turn) => [
-      { role: 'user', content: String(turn.user || '') },
-      { role: 'assistant', content: String(turn.assistant || '') },
+      { role: 'user', content: scrub(turn.user) },
+      { role: 'assistant', content: scrub(turn.assistant) },
     ]),
-    { role: 'user', content: userText },
+    { role: 'user', content: scrub(userText) },
   ];
 
   let rawJsonText = null;
@@ -403,6 +582,11 @@ module.exports = {
   getJarvisConfig,
   setJarvisConfig,
   getJarvisStatus,
+  redactSensitiveText,
+  isRiskyUiOrOsAction,
+  setPendingConfirmation,
+  getPendingConfirmation,
+  clearPendingConfirmation,
   isDangerousShellCommand,
   tryBuiltInOsAndCmdTask,
   planWithJarvisLLM,

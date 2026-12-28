@@ -13,13 +13,22 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFile, exec } = require('child_process');
 const { APP_REGISTRY, launchApp } = require('./appLauncher.cjs');
-const { tryBuiltInOsAndCmdTask, planWithJarvisLLM } = require('./jarvisBrain.cjs');
+const {
+  tryBuiltInOsAndCmdTask,
+  planWithJarvisLLM,
+  redactSensitiveText,
+  isRiskyUiOrOsAction,
+  setPendingConfirmation,
+  getPendingConfirmation,
+  clearPendingConfirmation,
+} = require('./jarvisBrain.cjs');
 
 const PS_EXE_PATH = process.platform === 'win32'
   ? `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
   : 'powershell.exe';
 
 const WIN32_HELPER_PS1 = path.join(__dirname, 'win32Helper.ps1');
+const OCR_PS1 = path.join(__dirname, 'ocr.ps1');
 
 const TYPO_CONNECTORS = {
   adn: 'and',
@@ -139,6 +148,9 @@ function resolveWithContext(rawTarget) {
 }
 
 function buildFollowUpSuggestions(clauses, results) {
+  if (results.some((r) => r && r.requiresConfirmation)) {
+    return ['Yes', 'Cancel'];
+  }
   const joined = clauses.join(' ').toLowerCase();
   const last = conversationState.lastTarget;
   if (results.some((r) => String(r.displayName || '').includes('Diagnostics') || String(r.displayName || '').includes('Battery'))) {
@@ -537,14 +549,18 @@ if ($h -eq [IntPtr]::Zero) {
 }
 [void][VertexWin32]::FocusHwnd($h)
 Start-Sleep -Milliseconds 180`
-    : ''
+    : `$h = [VertexWin32]::GetFrontExternalHwnd()
+if ($h -ne [IntPtr]::Zero) {
+  [void][VertexWin32]::FocusHwnd($h)
+  Start-Sleep -Milliseconds 150
+}`
 }
 ${
   pasteExistingClipboard
     ? `$typed = $true\nStart-Sleep -Milliseconds 90\n[VertexWin32]::SendCtrlKey(0x56)`
     : `$bytes = [System.Convert]::FromBase64String('${textB64}')\n$txt = [System.Text.Encoding]::UTF8.GetString($bytes)\n$typed = $false\n${
         useDirectUnicode
-          ? `if ($txt.Length -gt 0) { $typed = [VertexWin32]::TypeUnicodeText($txt, 10) }\nif (-not $typed -and $txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56); $typed = $true }`
+          ? `if ($txt.Length -gt 0) { $typed = [VertexWin32]::TypeUnicodeText($txt, 20) }\nif (-not $typed -and $txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56); $typed = $true }`
           : `if ($txt.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($txt); Start-Sleep -Milliseconds 90; [VertexWin32]::SendCtrlKey(0x56); $typed = $true }`
       }`
 }
@@ -1062,16 +1078,371 @@ async function tryJarvisSystemOrChatClause(rawText) {
   return null;
 }
 
+/**
+ * Captures the active external window (excluding our own companion UI) and reads
+ * visible text with Windows 10/11 built-in WinRT OCR (`ocr.ps1`).
+ */
+async function readActiveScreenOcr() {
+  const tmpPng = path.join(os.tmpdir(), `omni_ocr_${process.pid}_${crypto.randomBytes(4).toString('hex')}.png`);
+  const script = `
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+${WIN32_CSHARP_TYPE}
+[void][VertexWin32]::SetProcessDPIAware()
+$h = [VertexWin32]::GetFrontExternalHwnd()
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$x = $bounds.X; $y = $bounds.Y; $w = $bounds.Width; $ht = $bounds.Height
+if ($h -ne [IntPtr]::Zero) {
+  $rect = New-Object VertexWin32+RECT
+  if ([VertexWin32]::GetWindowRect($h, [ref]$rect)) {
+    $rw = $rect.Right - $rect.Left
+    $rh = $rect.Bottom - $rect.Top
+    if ($rw -gt 80 -and $rh -gt 80) {
+      $x = $rect.Left; $y = $rect.Top; $w = $rw; $ht = $rh
+    }
+  }
+}
+$bmp = New-Object System.Drawing.Bitmap($w, $ht)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+try {
+  $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+  $bmp.Save('${escapePsSingle(tmpPng)}', [System.Drawing.Imaging.ImageFormat]::Png)
+} finally {
+  $g.Dispose(); $bmp.Dispose()
+}
+& '${escapePsSingle(OCR_PS1)}' -Path '${escapePsSingle(tmpPng)}' -PlainText
+`;
+  try {
+    const res = await runPowerShellEncodedSta(script, 12000);
+    const cleaned = (res.stdout || '').trim();
+    if (!res.ok || !cleaned) {
+      return { ok: false, text: '', error: res.stderr || 'No readable text found on screen.' };
+    }
+    return { ok: true, text: cleaned };
+  } finally {
+    try { if (fs.existsSync(tmpPng)) fs.unlinkSync(tmpPng); } catch {}
+  }
+}
+
+/**
+ * Lists visible interactive UI Automation controls on the active external window.
+ */
+async function listUiElements() {
+  const script = `
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+${WIN32_CSHARP_TYPE}
+$h = [VertexWin32]::GetFrontExternalHwnd()
+if ($h -eq [IntPtr]::Zero) { Write-Output '[]'; exit 0 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+if (-not $root) { Write-Output '[]'; exit 0 }
+$types = @(
+  [System.Windows.Automation.ControlType]::Button,
+  [System.Windows.Automation.ControlType]::Hyperlink,
+  [System.Windows.Automation.ControlType]::MenuItem,
+  [System.Windows.Automation.ControlType]::TabItem,
+  [System.Windows.Automation.ControlType]::ListItem,
+  [System.Windows.Automation.ControlType]::CheckBox,
+  [System.Windows.Automation.ControlType]::RadioButton,
+  [System.Windows.Automation.ControlType]::Edit,
+  [System.Windows.Automation.ControlType]::ComboBox
+)
+$conds = @($types | ForEach-Object { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $_) })
+$orCond = New-Object System.Windows.Automation.OrCondition($conds)
+$found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
+$out = @()
+for ($i = 0; $i -lt $found.Count -and $out.Count -lt 60; $i++) {
+  $el = $found.Item($i)
+  try {
+    if ($el.Current.IsOffscreen) { continue }
+    $name = ($el.Current.Name -replace '\\s+', ' ').Trim()
+    if (-not $name) { continue }
+    $r = $el.Current.BoundingRectangle
+    if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+    $out += [PSCustomObject]@{
+      name = $name
+      type = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\\.', ''
+      x = [int]($r.Left + $r.Width / 2)
+      y = [int]($r.Top + $r.Height / 2)
+      password = [bool]$el.Current.IsPassword
+    }
+  } catch {}
+}
+ConvertTo-Json -Compress -InputObject $out
+`;
+  const res = await runPowerShellEncodedSta(script, 10000);
+  if (!res.ok || !res.stdout) return { ok: false, items: [] };
+  try {
+    const raw = JSON.parse(res.stdout);
+    const items = Array.isArray(raw) ? raw : (raw && raw.name ? [raw] : []);
+    return { ok: true, items };
+  } catch {
+    return { ok: false, items: [] };
+  }
+}
+
+/**
+ * Clicks a visible UI element by exact/partial UIA name (refusing password fields)
+ * or falls back to Windows WinRT OCR word coordinates.
+ */
+async function clickUiOrOcrTarget(label, opts = {}) {
+  const { dbl = false, right = false } = opts;
+  const want = String(label || '').trim().toLowerCase();
+  if (!want) {
+    return { success: false, displayName: 'Click Target', error: 'Specify what to click.' };
+  }
+
+  const els = await listUiElements();
+  if (els.ok && els.items.length) {
+    const exact = els.items.find((it) => it.name.toLowerCase() === want);
+    const partial = els.items.find((it) => it.name.toLowerCase().includes(want));
+    const match = exact || partial;
+    if (match) {
+      if (match.password) {
+        return {
+          success: false,
+          displayName: 'Password Protection',
+          error: 'Refused to click or interact with a password field for safety.',
+        };
+      }
+      const clickScript = `
+${WIN32_CSHARP_TYPE}
+$h = [VertexWin32]::GetFrontExternalHwnd()
+if ($h -ne [IntPtr]::Zero) { [void][VertexWin32]::FocusHwnd($h); Start-Sleep -Milliseconds 120 }
+[VertexWin32]::MouseClickAt(${match.x}, ${match.y}, $${dbl ? 'true' : 'false'}, $${right ? 'true' : 'false'})
+Write-Output 'CLICKED'
+`;
+      const cr = await runPowerShellEncodedSta(clickScript, 6000);
+      const ok = cr.ok && cr.stdout.includes('CLICKED');
+      return {
+        success: ok,
+        displayName: `Click "${match.name}"`,
+        message: ok ? `Clicked "${match.name}" (${match.type}).` : `Failed to click "${match.name}".`,
+      };
+    }
+  }
+
+  // OCR coordinate fallback when UI Automation tree does not expose the label
+  const tmpPng = path.join(os.tmpdir(), `omni_clk_${process.pid}_${crypto.randomBytes(4).toString('hex')}.png`);
+  const wantB64 = toBase64Utf8(want);
+  const ocrClickScript = `
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+${WIN32_CSHARP_TYPE}
+[void][VertexWin32]::SetProcessDPIAware()
+$h = [VertexWin32]::GetFrontExternalHwnd()
+if ($h -eq [IntPtr]::Zero) { Write-Output 'NO_WIN'; exit 0 }
+[void][VertexWin32]::FocusHwnd($h)
+Start-Sleep -Milliseconds 120
+$rect = New-Object VertexWin32+RECT
+if (-not [VertexWin32]::GetWindowRect($h, [ref]$rect)) { Write-Output 'NO_RECT'; exit 0 }
+$w = $rect.Right - $rect.Left; $ht = $rect.Bottom - $rect.Top
+if ($w -le 40 -or $ht -le 40) { Write-Output 'BAD_RECT'; exit 0 }
+$bmp = New-Object System.Drawing.Bitmap($w, $ht)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+try {
+  $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+  $bmp.Save('${escapePsSingle(tmpPng)}', [System.Drawing.Imaging.ImageFormat]::Png)
+} finally {
+  $g.Dispose(); $bmp.Dispose()
+}
+$wantText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${wantB64}')).ToLowerInvariant()
+$lines = & '${escapePsSingle(OCR_PS1)}' -Path '${escapePsSingle(tmpPng)}'
+$hitX = -1; $hitY = -1
+foreach ($ln in $lines) {
+  if (-not $ln) { continue }
+  $words = ConvertFrom-Json $ln
+  foreach ($wd in $words) {
+    $txt = ([string]$wd[0]).ToLowerInvariant()
+    if ($txt -eq $wantText -or $txt.Contains($wantText)) {
+      $hitX = [int]($rect.Left + $wd[1] + ($wd[3] / 2))
+      $hitY = [int]($rect.Top + $wd[2] + ($wd[4] / 2))
+      break
+    }
+  }
+  if ($hitX -ge 0) { break }
+}
+if ($hitX -ge 0) {
+  [VertexWin32]::MouseClickAt($hitX, $hitY, $${dbl ? 'true' : 'false'}, $${right ? 'true' : 'false'})
+  Write-Output 'OCR_CLICKED'
+} else {
+  Write-Output 'NOT_FOUND'
+}
+`;
+  try {
+    const cr = await runPowerShellEncodedSta(ocrClickScript, 12000);
+    const ok = cr.ok && cr.stdout.includes('OCR_CLICKED');
+    return {
+      success: ok,
+      displayName: `Click "${label}"`,
+      message: ok ? `Located "${label}" via screen OCR and clicked it.` : `Could not find "${label}" on screen.`,
+      error: ok ? undefined : `Could not find "${label}" in controls or screen text.`,
+    };
+  } finally {
+    try { if (fs.existsSync(tmpPng)) fs.unlinkSync(tmpPng); } catch {}
+  }
+}
+
+/**
+ * Scrolls the active external window with real mouse wheel events.
+ */
+async function scrollActiveWindow(direction = 'down', steps = 5) {
+  const horiz = direction === 'left' || direction === 'right';
+  const delta = (direction === 'up' || direction === 'right') ? 120 : -120;
+  const script = `
+Add-Type -AssemblyName System.Windows.Forms
+${WIN32_CSHARP_TYPE}
+$h = [VertexWin32]::GetFrontExternalHwnd()
+$cx = [int]([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2)
+$cy = [int]([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height / 2)
+if ($h -ne [IntPtr]::Zero) {
+  [void][VertexWin32]::FocusHwnd($h)
+  $r = New-Object VertexWin32+RECT
+  if ([VertexWin32]::GetWindowRect($h, [ref]$r) -and ($r.Right - $r.Left) -gt 80) {
+    $cx = [int](($r.Left + $r.Right) / 2)
+    $cy = [int](($r.Top + $r.Bottom) / 2)
+  }
+}
+[VertexWin32]::MouseScrollAt($cx, $cy, ${delta}, ${steps}, $${horiz ? 'true' : 'false'})
+Write-Output 'SCROLLED'
+`;
+  const res = await runPowerShellEncodedSta(script, 6000);
+  const ok = res.ok && res.stdout.includes('SCROLLED');
+  return {
+    success: ok,
+    displayName: `Scroll ${direction}`,
+    message: ok ? `Scrolled ${direction}.` : `Could not scroll ${direction}.`,
+  };
+}
+
+/**
+ * Checks existing Chrome/Edge/Brave tabs via UI Automation and focuses a matching open tab
+ * instead of spawning duplicate browser tabs.
+ */
+async function switchBrowserTabIfOpen(siteHint) {
+  const hint = String(siteHint || '').trim().toLowerCase();
+  if (!hint || hint.length < 3) return false;
+  const hintB64 = toBase64Utf8(hint);
+  const script = `
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+${WIN32_CSHARP_TYPE}
+$want = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${hintB64}')).ToLowerInvariant()
+$browsers = Get-Process chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+foreach ($b in $browsers) {
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($b.MainWindowHandle)
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+    $tabs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    for ($i = 0; $i -lt $tabs.Count; $i++) {
+      $t = $tabs.Item($i)
+      $nm = ($t.Current.Name -as [string])
+      if ($nm -and $nm.ToLowerInvariant().Contains($want)) {
+        [void][VertexWin32]::FocusHwnd($b.MainWindowHandle)
+        Start-Sleep -Milliseconds 120
+        $r = $t.Current.BoundingRectangle
+        if ($r.Width -gt 4 -and $r.Height -gt 4) {
+          [VertexWin32]::MouseClickAt([int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2), $false, $false)
+          Write-Output 'TAB_SWITCHED'
+          exit 0
+        }
+      }
+    }
+  } catch {}
+}
+`;
+  const res = await runPowerShellEncodedSta(script, 4500);
+  return res.ok && res.stdout.includes('TAB_SWITCHED');
+}
+
 async function executeSingleClause(clause, allowLlm = true) {
   const text = clause.trim();
 
-  // 0. Instant JARVIS conversational & live Windows telemetry queries
+  // 0. Pending risky action confirmation ("yes" / "confirm" / "no" / "cancel")
+  const activePending = getPendingConfirmation();
+  if (activePending) {
+    if (/^(?:yes|yeah|yep|confirm|ok|okay|sure|go\s+ahead|do\s+it|proceed)$/i.test(text)) {
+      clearPendingConfirmation();
+      try {
+        return await activePending.run();
+      } catch (err) {
+        return { success: false, displayName: 'Confirmed Action', error: err && err.message ? err.message : 'Action failed.' };
+      }
+    }
+    if (/^(?:no|nope|cancel|stop|abort|never\s*mind|don't|dont)$/i.test(text)) {
+      clearPendingConfirmation();
+      return { success: true, displayName: 'Cancelled', message: `Cancelled: ${activePending.description}.` };
+    }
+  }
+
+  // 0.1 Instant JARVIS conversational & live Windows telemetry queries
   const jarvisRes = await tryJarvisSystemOrChatClause(text);
   if (jarvisRes) return jarvisRes;
 
-  // 0.5. Built-in safe Windows File / Folder / Explorer & CMD/PowerShell tasks
+  // 0.2 Built-in safe Windows File / Folder / Explorer / PC Care & CMD/PowerShell tasks
   const osCmdRes = await tryBuiltInOsAndCmdTask(text, launchApp);
   if (osCmdRes) return osCmdRes;
+
+  // 0.3 Screen Reading via Windows Built-in WinRT OCR ("what's on my screen", "read screen")
+  const readScreenMatch = text.match(/^(?:(?:please|can you|could you)\s+)?(?:what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|read\s+(?:my\s+|the\s+)?(?:screen|active\s+window|notepad|browser))(?:\s+(?:and\s+(.+)|about\s+(.+)))?$/i);
+  if (readScreenMatch) {
+    const ocrRes = await readActiveScreenOcr();
+    if (!ocrRes.ok) {
+      return { success: false, displayName: 'Screen OCR', error: ocrRes.error || 'Could not read text from the active screen.' };
+    }
+    const preview = redactSensitiveText(ocrRes.text).slice(0, 750);
+    if (allowLlm && /what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen/i.test(text)) {
+      const llmAns = await planWithJarvisLLM(
+        `User asked: "${text}". Visible text read from their active screen:\n${preview}\nSummarize concisely in 1-2 sentences.`,
+        []
+      );
+      if (llmAns && llmAns.reply) {
+        return { success: true, displayName: 'Screen Reader (OCR)', message: llmAns.reply };
+      }
+    }
+    return {
+      success: true,
+      displayName: 'Screen Reader (OCR)',
+      message: `Visible screen text: ${preview}`,
+    };
+  }
+
+  // 0.4 UI Automation Controls Inspection ("what buttons are on screen", "list controls")
+  if (/^(?:(?:what\s+)?(?:buttons?|controls?|elements?)\s+(?:are\s+)?on\s+(?:my\s+|the\s+)?screen|list\s+(?:screen\s+)?(?:buttons?|controls?|elements?))$/i.test(text)) {
+    const els = await listUiElements();
+    if (!els.ok || !els.items.length) {
+      return { success: false, displayName: 'Screen Controls', error: 'No interactive controls detected in the active window.' };
+    }
+    const sample = els.items.slice(0, 20).map((it) => `${it.name} (${it.type})`).join(', ');
+    return {
+      success: true,
+      displayName: 'Screen Controls',
+      message: `Controls (${els.items.length} shown max 20): ${sample}`,
+    };
+  }
+
+  // 0.5 Real Mouse Click via UI Automation + WinRT OCR fallback ("click Save", "double click Recycle Bin")
+  const clickMatch = text.match(/^(?:(?:please|can you|could you)\s+)?(?:(double|right)\s+)?click(?:\s+(?:on|the))?\s+["']?(.+?)["']?$/i);
+  if (clickMatch) {
+    const clickMode = (clickMatch[1] || '').toLowerCase();
+    const clickLabel = clickMatch[2].trim();
+    if (isRiskyUiOrOsAction(clickLabel)) {
+      setPendingConfirmation({
+        type: 'ui_click',
+        description: `Click "${clickLabel}"`,
+        run: async () => clickUiOrOcrTarget(clickLabel, { dbl: clickMode === 'double', right: clickMode === 'right' }),
+      });
+      return {
+        success: true,
+        requiresConfirmation: true,
+        displayName: `Confirm Click: ${clickLabel}`,
+        message: `Clicking "${clickLabel}" may send, post, buy, or delete something. Reply "yes" to proceed or "no" to cancel.`,
+      };
+    }
+    return await clickUiOrOcrTarget(clickLabel, { dbl: clickMode === 'double', right: clickMode === 'right' });
+  }
+
+  // 0.6 Real Mouse Wheel Scroll (for general windows; YouTube Shorts/Reels handled below)
+  const scrollMatch = text.match(/^(?:(?:please|can you|could you)\s+)?scroll\s+(up|down|left|right)(?:\s+(\d+)\s*(?:times|steps|notches)?)?$/i);
+  if (scrollMatch) {
+    return await scrollActiveWindow(scrollMatch[1].toLowerCase(), Math.min(20, Math.max(1, Number(scrollMatch[2] || 5))));
+  }
 
   // 1. AI prompt -> get response -> paste into mail / app / website
   const aiWorkflow = parseAiWorkflowCommand(text);
@@ -1374,6 +1745,27 @@ async function executeSingleClause(clause, allowLlm = true) {
   const hotkeyMatch = text.match(/^(?:(?:please|can you|could you)\s+)?(?:press|hit)\s+([a-z0-9_+\-\s]+)$/i);
   if (hotkeyMatch) {
     const tokens = hotkeyMatch[1].split(/[+\s]+/).filter(Boolean);
+    const comboStr = tokens.join('+').toLowerCase();
+    if (isRiskyUiOrOsAction('', comboStr)) {
+      setPendingConfirmation({
+        type: 'hotkey',
+        description: `Press hotkey ${comboStr.toUpperCase()}`,
+        run: async () => {
+          const ok = await sendWin32Hotkey(tokens);
+          return {
+            success: ok,
+            displayName: `Hotkey ${comboStr}`,
+            message: ok ? `Pressed ${comboStr}.` : `Unsupported hotkey: ${comboStr}.`,
+          };
+        },
+      });
+      return {
+        success: true,
+        requiresConfirmation: true,
+        displayName: `Confirm Hotkey: ${comboStr.toUpperCase()}`,
+        message: `Pressing ${comboStr.toUpperCase()} can close a window or delete an item. Reply "yes" to proceed or "no" to cancel.`,
+      };
+    }
     const ok = await sendWin32Hotkey(tokens);
     return {
       success: ok,
@@ -1491,6 +1883,16 @@ async function executeSingleClause(clause, allowLlm = true) {
   }
 
   rememberTarget(targetInfo);
+  if (targetInfo.kind === 'web' && !durationSeconds) {
+    const tabSwitched = await switchBrowserTabIfOpen(targetInfo.displayName || targetInfo.id);
+    if (tabSwitched) {
+      return {
+        success: true,
+        displayName: targetInfo.displayName,
+        message: `Switched to open ${targetInfo.displayName} tab.`,
+      };
+    }
+  }
   const launchRes = await launchApp(targetInfo.kind === 'window' ? openClean : targetInfo.id);
   const durationWatch = durationSeconds > 0
     ? { targetHint: launchRes.displayName || 'YouTube', durationSeconds, autoScroll: /shorts/i.test(openClean) }
@@ -1567,5 +1969,10 @@ module.exports = {
   extractEmailSubjectAndBody,
   splitCompoundClauses,
   executeLocalAutomation,
+  readActiveScreenOcr,
+  listUiElements,
+  clickUiOrOcrTarget,
+  scrollActiveWindow,
+  switchBrowserTabIfOpen,
   conversationState,
 };
